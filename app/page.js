@@ -1357,7 +1357,9 @@ const handleSendMessage = async () => {
 
   const handleSubmit = async () => {
     if (!canEditSchedule) return showToast("Không có quyền!", "error");
-    if (!form.datetime || !form.caseName || !form.room) return showToast("Vui lòng nhập đủ thông tin!", "error");
+    if (!form.datetime || !moment(form.datetime, "YYYY-MM-DDTHH:mm", true).isValid()) {
+  return showToast("❌ Vui lòng chọn đầy đủ Ngày và Giờ xét xử hợp lệ!", "error");
+}
     
     if (!editingId) { 
       const duplicateCase = schedule.find(item => 
@@ -1924,14 +1926,35 @@ const handleSendMessage = async () => {
   };
 
   const handleReschedule = (item) => {
-    let nextTrialCount = item.trialCount === "Lần 1" ? "Lần 2" : "Mở lại";
-    const oldDate = item.datetime ? moment(item.datetime).format("DD/MM/YYYY") : "Chưa có";
-    const oldNote = `(Hoãn từ ngày ${oldDate})`;
-    setForm({ ...item, datetime: "", trialCount: nextTrialCount, status: "pending", daXuatExcel: false,
-    caseName: item.caseName.includes(oldNote) ? item.caseName : `${item.caseName} ${oldNote}`
-  });
-    setEditingId(item.id); document.getElementById('khu-vuc-len-lich')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    showToast(`⚠️ Đã kích hoạt Hoãn/Mở lại. ${oldNote}. Vui lòng CHỌN NGÀY GIỜ MỚI và bấm Cập nhật!`, "success");
+    const nextTrialCount = item.trialCount === "Lần 1" ? "Lần 2" : "Mở lại";
+
+    // Chỉ ghi chú ngày cũ khi ngày đó thực sự hợp lệ
+    const hasValidOldDate = item.datetime && moment(item.datetime).isValid();
+    const oldNote = hasValidOldDate
+      ? `(Hoãn từ ngày ${moment(item.datetime).format("DD/MM/YYYY")})`
+      : "";
+
+    const currentName = item.caseName || "";
+    const newCaseName =
+      oldNote && !currentName.includes(oldNote)
+        ? `${currentName} ${oldNote}`.trim()
+        : currentName;
+
+    setForm({
+      ...item,
+      datetime: "",
+      trialCount: nextTrialCount,
+      status: "pending",
+      daXuatExcel: false,
+      caseName: newCaseName
+    });
+
+    setEditingId(item.id);
+    document.getElementById('khu-vuc-len-lich')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast(
+      `⚠️ Đã kích hoạt Hoãn/Mở lại${oldNote ? `. ${oldNote}` : ""}. Vui lòng CHỌN NGÀY GIỜ MỚI và bấm Cập nhật!`,
+      "success"
+    );
   };
 
   // HÀM MỚI: XỬ LÝ HOÃN ÁN NHƯNG CHƯA CÓ NGÀY XỬ LẠI
@@ -3565,8 +3588,36 @@ const canApproveWork =
                   <div>
                     <label className={labelStyle}>Thời gian xét xử <span className="text-red-500">*</span></label>
                     <div className="flex gap-4 w-full">
-                      <input type="date" value={form.datetime ? form.datetime.split('T')[0] : ""} onChange={e => { const time = form.datetime && form.datetime.includes('T') ? form.datetime.split('T')[1] : '07:30'; setForm({...form, datetime: `${e.target.value}T${time}`}); }} className="w-[65%] border border-gray-300 rounded-md px-4 py-3 bg-white outline-none focus:border-blue-500 text-[15px] font-medium" />
-                      <select value={form.datetime && form.datetime.includes('T') ? form.datetime.split('T')[1] : "07:30"} onChange={e => { const date = form.datetime ? form.datetime.split('T')[0] : moment().format('YYYY-MM-DD'); setForm({...form, datetime: `${date}T${e.target.value}`}); }} className="w-[35%] border border-gray-300 rounded-md px-4 py-3 bg-white outline-none focus:border-blue-500 text-[15px] font-medium">
+                      <input
+  type="date"
+  value={form.datetime && /^\d{4}-\d{2}-\d{2}/.test(form.datetime) ? form.datetime.split('T')[0] : ""}
+  onChange={e => {
+    const newDate = e.target.value;
+    // Nếu người dùng xóa trắng ô ngày thì reset rỗng, tuyệt đối không ghép "T07:30"
+    if (!newDate) {
+      setForm({ ...form, datetime: "" });
+      return;
+    }
+    const rawTime = form.datetime && form.datetime.includes('T')
+      ? form.datetime.split('T')[1].slice(0, 5)
+      : '07:30';
+    setForm({ ...form, datetime: `${newDate}T${rawTime || '07:30'}` });
+  }}
+  className="w-[65%] border border-gray-300 rounded-md px-4 py-3 bg-white outline-none focus:border-blue-500 text-[15px] font-medium"
+/>
+
+<select
+  value={form.datetime && form.datetime.includes('T') ? form.datetime.split('T')[1].slice(0, 5) : "07:30"}
+  onChange={e => {
+    const rawDate = form.datetime ? form.datetime.split('T')[0] : "";
+    // Chỉ giữ lại phần ngày nếu đúng dạng YYYY-MM-DD, sai thì tự lấy ngày hôm nay
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+      ? rawDate
+      : moment().format('YYYY-MM-DD');
+    setForm({ ...form, datetime: `${validDate}T${e.target.value}` });
+  }}
+  className="w-[35%] border border-gray-300 rounded-md px-4 py-3 bg-white outline-none focus:border-blue-500 text-[15px] font-medium"
+>
   <option value="07:00">07:00</option>
   <option value="07:30">07:30</option>
   <option value="08:00">08:00</option>
@@ -3858,9 +3909,17 @@ const canApproveWork =
                   <div className="text-indigo-600 font-bold uppercase text-[10px] mt-1 mb-1 animate-pulse">⚖️ NGHỊ ÁN</div>
                 ) : (
                   <>
-                    <div className="font-bold text-[12px] text-gray-900">{item.datetime ? moment(item.datetime).format("DD/MM/YYYY") : "---"}</div>
-                    <div className={`font-bold mt-0.5 text-[11px] ${isHappening ? 'text-yellow-600 animate-pulse' : 'text-blue-600'}`}>🕒 {item.datetime ? moment(item.datetime).format("HH:mm") : "---"}</div>
-                  </>
+                    <div className="font-bold text-[12px] text-gray-900">
+  {item.datetime && moment(item.datetime).isValid()
+    ? moment(item.datetime).format("DD/MM/YYYY")
+    : "Chưa có ngày"}
+</div>
+<div className={`font-bold mt-0.5 text-[11px] ${isHappening ? 'text-yellow-600 animate-pulse' : 'text-blue-600'}`}>
+  🕒 {item.datetime && moment(item.datetime).isValid()
+    ? moment(item.datetime).format("HH:mm")
+    : "---"}
+</div>
+</>
                 )}
                 
                 {/* Ẩn chữ phòng xử nếu là án Chưa có lịch */}
