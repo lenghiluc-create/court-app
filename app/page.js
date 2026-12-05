@@ -137,6 +137,16 @@ export default function PremiumCourtApp() {
   // 🔄 TẢI LỊCH CÔNG TÁC ĐỘC LẬP
   const [exportStartDate, setExportStartDate] = useState(moment().startOf('isoWeek').format("YYYY-MM-DD"));
   const [exportEndDate, setExportEndDate] = useState(moment().endOf('isoWeek').format("YYYY-MM-DD"));
+  const [workModalOpen, setWorkModalOpen] = useState(false);
+  const [editingWorkId, setEditingWorkId] = useState(null);
+  const [workPreviewOpen, setWorkPreviewOpen] = useState(false);
+  const [workStatusFilter, setWorkStatusFilter] = useState("all");
+  const [workViewMode, setWorkViewMode] = useState("list"); // 'list' | 'month'
+  const [workCalendarMonth, setWorkCalendarMonth] = useState(moment().format("YYYY-MM"));
+
+  // Phương án 2: Modal Lịch xét xử tháng cho Hội thẩm nhân dân
+  const [htndModalOpen, setHtndModalOpen] = useState(false);
+  const [htndMonth, setHtndMonth] = useState(moment().format("YYYY-MM"));
   useEffect(() => {
     let active = true;
     let unsubscribeWork = () => {};
@@ -655,9 +665,7 @@ const getLabelBenKien = (loaiAn) => {
       alert("Lỗi hệ thống khi thu hồi án.");
     }
   };
-  // ====================================================================
-  // 3. HÀM PHÂN ÁN ĐỒNG LOẠT (ĐÃ UPDATE CHIA TỰ ĐỘNG XOAY VÒNG < 10 VỤ)
-  // ====================================================================
+ 
   // ====================================================================
   // 3. HÀM PHÂN ÁN ĐỒNG LOẠT (ĐÃ UPDATE CHIA TỰ ĐỘNG XOAY VÒNG < 10 VỤ + TỐI ƯU TỐC ĐỘ)
   // ====================================================================
@@ -741,6 +749,250 @@ const getLabelBenKien = (loaiAn) => {
     } catch (e) {
       showToast("Lỗi phân án đồng loạt: " + e.message, "error");
     }
+  };
+
+  // ==============================================================
+  // 👥 TỔNG HỢP LỊCH XÉT XỬ THÁNG DÀNH CHO HỘI THẨM NHÂN DÂN
+  // ==============================================================
+  // Chuẩn hóa khóa so sánh để gộp đúng 1 người (bỏ qua hoa/thường, 2 dấu cách, dấu kiểu cũ/mới)
+  const normalizeJurorKey = (str) => {
+    return String(str || "")
+      .normalize("NFC")
+      .toLowerCase()
+      .replace(/oà/g, "òa").replace(/oá/g, "óa").replace(/oả/g, "ỏa").replace(/oã/g, "õa").replace(/oạ/g, "ọa")
+      .replace(/oè/g, "òe").replace(/oé/g, "óe").replace(/oẻ/g, "ỏe").replace(/oẽ/g, "õe").replace(/oẹ/g, "ọe")
+      .replace(/uỳ/g, "ùy").replace(/uý/g, "úy").replace(/uỷ/g, "ủy").replace(/uỹ/g, "ũy").replace(/uỵ/g, "ụy")
+      .replace(/\s+/g, " ")
+      .trim();
+  };
+
+  const extractJurors = (item) => {
+    const INVALID_KEYS = new Set([
+      "", "-", "--", "---", "không", "khong", "chưa có", "chua co",
+      "chưa phân công", "chua phan cong", "n/a", "null", "undefined"
+    ]);
+
+    const splitText = (val) =>
+      String(val || "")
+        .split(/[,;\n/]+|\s+[-–—]\s+/) // Cắt theo dấu phẩy, chấm phẩy, xuống dòng, dấu /, hoặc " - "
+        .map(s =>
+          s
+            .replace(/^[-•+*.\d)]+\s*/, "") // Bỏ gạch đầu dòng, số thứ tự
+            .replace(/^(ông|bà|đ\/c|đồng chí|htnd|ht)\s*[:.]?\s*/i, "") // Bỏ tiền tố Ông/Bà/Đ/c
+            .replace(/\s+/g, " ")
+            .trim()
+        );
+
+    const raw = [];
+    if (Array.isArray(item.jurors)) item.jurors.forEach(j => raw.push(...splitText(j)));
+    else if (typeof item.jurors === "string") raw.push(...splitText(item.jurors));
+
+    if (Array.isArray(item.htnd)) item.htnd.forEach(j => raw.push(...splitText(j)));
+    else if (typeof item.htnd === "string") raw.push(...splitText(item.htnd));
+
+    ["juror1", "juror2", "juror3", "htnd1", "htnd2", "htnd3", "hoiTham1", "hoiTham2", "hoiTham3"].forEach(k => {
+      if (item[k]) raw.push(...splitText(item[k]));
+    });
+
+    // Loại trùng trong cùng 1 vụ án dựa trên khóa chuẩn hóa
+    const uniqueMap = new Map();
+    raw.forEach(name => {
+      const key = normalizeJurorKey(name);
+      if (!INVALID_KEYS.has(key) && !uniqueMap.has(key)) {
+        uniqueMap.set(key, name);
+      }
+    });
+
+    return Array.from(uniqueMap.values());
+  };
+
+  const getHtndMonthlyData = () => {
+    const trialSource = Array.isArray(schedule) ? schedule : [];
+
+    const validMonthTrials = trialSource.filter(item => {
+      if (!item.datetime || !moment(item.datetime).isValid()) return false;
+      if (moment(item.datetime).format("YYYY-MM") !== htndMonth) return false;
+      // Bỏ qua các vụ đã hoãn / đình chỉ nếu Ní không muốn tính vào lịch HTND
+      if (["postponed", "cancelled", "suspended", "hoan", "dinh_chi"].includes(item.status)) return false;
+      return extractJurors(item).length > 0;
+    });
+
+    const groupedMap = {}; // key: normalizeJurorKey -> { displayName, sessions }
+    validMonthTrials.forEach(item => {
+      const jurors = extractJurors(item);
+      const dt = moment(item.datetime);
+      const thu = dt.format("dddd");
+      const thuCap = thu ? thu.charAt(0).toUpperCase() + thu.slice(1) : "";
+
+      jurors.forEach(name => {
+        const key = normalizeJurorKey(name);
+        if (!groupedMap[key]) {
+          groupedMap[key] = { displayName: name, sessions: [] };
+        }
+        groupedMap[key].sessions.push({
+          id: `${item.id}_${key}`,
+          jurorName: groupedMap[key].displayName,
+          sortKey: dt.valueOf(),
+          dateLabel: `${thuCap}, ${dt.format("DD/MM/YYYY")}`,
+          timeLabel: dt.format("HH[h]mm"),
+          caseName: item.caseName || item.vuAn || "---",
+          caseNumber: item.caseNumber || item.soThuLy || "",
+          judge: item.judge || item.chuToa || item.thamPhan || "---",
+          room: item.room || item.phongXu || item.location || "---",
+          coJurors: jurors.filter(j => normalizeJurorKey(j) !== key).join(", ") || "---"
+        });
+      });
+    });
+
+    const groupedList = Object.values(groupedMap)
+      .sort((a, b) => a.displayName.localeCompare(b.displayName, "vi"))
+      .map((entry, idx) => ({
+        stt: idx + 1,
+        jurorName: entry.displayName,
+        sessionCount: entry.sessions.length,
+        sessions: entry.sessions.sort((a, b) => a.sortKey - b.sortKey)
+      }));
+
+    return {
+      trialCount: validMonthTrials.length,
+      jurorCount: groupedList.length,
+      groupedList
+    };
+  };
+
+  // 📋 Copy Zalo Lịch HTND theo tháng
+  const handleCopyHtndZalo = async () => {
+    const { groupedList } = getHtndMonthlyData();
+    if (groupedList.length === 0) return showToast("❌ Tháng này chưa có lịch phân công Hội thẩm!", "error");
+
+    const monthLabel = moment(`${htndMonth}-01`).format("MM/YYYY");
+    let text = `⚖️ LỊCH XÉT XỬ THÁNG ${monthLabel} DÀNH CHO HỘI THẨM NHÂN DÂN\nTÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ\n`;
+
+    groupedList.forEach(group => {
+      text += `\n${group.stt}. Đ/c ${group.jurorName} (${group.sessionCount} phiên):\n`;
+      group.sessions.forEach(s => {
+        text += `• ${s.dateLabel} (${s.timeLabel}): ${s.caseName}${s.caseNumber ? ` [TL: ${s.caseNumber}]` : ""}\n`;
+        text += `   - Chủ tọa: ${s.judge} | Phòng: ${s.room} | Cùng tham gia: ${s.coJurors}\n`;
+      });
+    });
+
+    await navigator.clipboard.writeText(text);
+    showToast(`✅ Đã sao chép lịch HTND tháng ${monthLabel} gửi Zalo!`, "success");
+  };
+
+  // 📊 Xuất Excel Lịch HTND theo tháng
+  const handleExportHtndExcel = async () => {
+    try {
+      const { groupedList } = getHtndMonthlyData();
+      if (groupedList.length === 0) return showToast("❌ Tháng này chưa có lịch Hội thẩm để xuất!", "error");
+
+      const monthLabel = moment(`${htndMonth}-01`).format("MM/YYYY");
+      const rows = [
+        ["TÒA ÁN NHÂN DÂN TP. CẦN THƠ", "", "", "", "", "CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM", "", "", ""],
+        ["TÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ", "", "", "", "", "Độc lập - Tự do - Hạnh phúc", "", "", ""],
+        [],
+        [`LỊCH XÉT XỬ THÁNG ${monthLabel} DÀNH CHO HỘI THẨM NHÂN DÂN`, "", "", "", "", "", "", "", ""],
+        [],
+        ["STT", "Hội thẩm nhân dân", "Số phiên", "Ngày xét xử", "Giờ", "Vụ án", "Chủ tọa", "Phòng xử", "Cùng tham gia"]
+      ];
+
+      groupedList.forEach(g => {
+        g.sessions.forEach((s, idx) => {
+          rows.push([
+            idx === 0 ? g.stt : "",
+            idx === 0 ? g.jurorName : "",
+            idx === 0 ? g.sessionCount : "",
+            s.dateLabel,
+            s.timeLabel,
+            s.caseNumber ? `${s.caseName} (Số thụ lý: ${s.caseNumber})` : s.caseName,
+            s.judge,
+            s.room,
+            s.coJurors
+          ]);
+        });
+      });
+
+      const XLSX = await import('xlsx');
+      const ws = XLSX.utils.aoa_to_sheet(rows);
+      ws['!merges'] = [
+        { s: { r: 0, c: 0 }, e: { r: 0, c: 4 } },
+        { s: { r: 0, c: 5 }, e: { r: 0, c: 8 } },
+        { s: { r: 1, c: 0 }, e: { r: 1, c: 4 } },
+        { s: { r: 1, c: 5 }, e: { r: 1, c: 8 } },
+        { s: { r: 3, c: 0 }, e: { r: 3, c: 8 } }
+      ];
+      ws['!cols'] = [
+        { wch: 5 }, { wch: 22 }, { wch: 9 }, { wch: 20 }, { wch: 8 },
+        { wch: 40 }, { wch: 20 }, { wch: 16 }, { wch: 22 }
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Lich_HTND");
+      XLSX.writeFile(wb, `Lich_HTND_Thang_${htndMonth}.xlsx`);
+      showToast(`✅ Đã tải Excel Lịch HTND tháng ${monthLabel}!`, "success");
+    } catch (e) {
+      showToast("Lỗi xuất Excel HTND: " + e.message, "error");
+    }
+  };
+
+  // 🖨️ In / PDF Lịch HTND theo tháng
+  const handlePrintHtndSchedule = () => {
+    const { groupedList } = getHtndMonthlyData();
+    if (groupedList.length === 0) return showToast("❌ Tháng này chưa có lịch Hội thẩm để in!", "error");
+
+    const monthLabel = moment(`${htndMonth}-01`).format("MM/YYYY");
+    const tbodyHtml = groupedList.map(g =>
+      g.sessions.map((s, idx) => `
+        <tr>
+          ${idx === 0 ? `<td rowspan="${g.sessions.length}" style="text-align:center">${g.stt}</td>` : ""}
+          ${idx === 0 ? `<td rowspan="${g.sessions.length}"><b>${g.jurorName}</b></td>` : ""}
+          ${idx === 0 ? `<td rowspan="${g.sessions.length}" style="text-align:center"><b>${g.sessionCount}</b></td>` : ""}
+          <td>${s.dateLabel}</td>
+          <td style="text-align:center">${s.timeLabel}</td>
+          <td>${s.caseName}${s.caseNumber ? `<br/><small>Số thụ lý: ${s.caseNumber}</small>` : ""}</td>
+          <td>${s.judge}</td>
+          <td>${s.room}</td>
+          <td>${s.coJurors}</td>
+        </tr>
+      `).join("")
+    ).join("");
+
+    const win = window.open("", "_blank");
+    win.document.write(`
+      <html>
+        <head>
+          <title>Lịch xét xử tháng ${monthLabel} - Hội thẩm nhân dân</title>
+          <style>
+            @page { size: A4 landscape; margin: 14mm; }
+            body { font-family: "Times New Roman", serif; font-size: 12pt; color: #000; }
+            .top { display: flex; justify-content: space-between; text-align: center; margin-bottom: 12px; }
+            h2 { text-align: center; margin: 12px 0; font-size: 15pt; }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #000; padding: 6px; vertical-align: top; }
+            th { background: #f3f4f6; text-align: center; }
+          </style>
+        </head>
+        <body>
+          <div class="top">
+            <div>TÒA ÁN NHÂN DÂN TP. CẦN THƠ<br/><b>TÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ</b></div>
+            <div><b>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</b><br/><b><u>Độc lập - Tự do - Hạnh phúc</u></b></div>
+          </div>
+          <h2>LỊCH XÉT XỬ THÁNG ${monthLabel} DÀNH CHO HỘI THẨM NHÂN DÂN</h2>
+          <table>
+            <thead>
+              <tr>
+                <th>STT</th><th>Hội thẩm nhân dân</th><th>Số phiên</th><th>Ngày xét xử</th>
+                <th>Giờ</th><th>Vụ án</th><th>Chủ tọa</th><th>Phòng xử</th><th>Cùng tham gia</th>
+              </tr>
+            </thead>
+            <tbody>${tbodyHtml}</tbody>
+          </table>
+        </body>
+      </html>
+    `);
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 300);
   };
 
   const inputBase = "w-full border border-gray-300 rounded-md px-4 py-3 bg-white outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all text-[15px] font-medium text-gray-800";
@@ -1353,6 +1605,154 @@ const handleSendMessage = async () => {
     } catch (error) {
       showToast("Lỗi khi xuất Excel: " + error.message, "error");
     }
+  };
+
+// 📋 SAO CHÉP LỊCH CÔNG TÁC ĐÃ DUYỆT ĐỂ DÁN NHANH VÀO NHÓM ZALO
+  const handleCopyWorkZalo = async () => {
+    const approvedList = workSchedules
+      .filter(item =>
+        item.status === 'approved' &&
+        item.date &&
+        item.date >= exportStartDate &&
+        item.date <= exportEndDate
+      )
+      .sort((a, b) => a.date === b.date
+        ? (a.time || "").localeCompare(b.time || "")
+        : (a.date || "").localeCompare(b.date || "")
+      );
+
+    if (approvedList.length === 0) {
+      return showToast("❌ Không có lịch ĐÃ DUYỆT trong khung ngày này để sao chép!", "error");
+    }
+
+    const fromFull = moment(exportStartDate).format("DD/MM/YYYY");
+    const toFull = moment(exportEndDate).format("DD/MM/YYYY");
+    let text = `🗓️ LỊCH CÔNG TÁC TUẦN - TAND KHU VỰC 9 - CẦN THƠ\n(Từ ngày ${fromFull} đến ngày ${toFull})\n`;
+
+    let currentDate = "";
+    approvedList.forEach(item => {
+      if (item.date !== currentDate) {
+        currentDate = item.date;
+        const thu = moment(item.date).format("dddd");
+        const thuCap = thu.charAt(0).toUpperCase() + thu.slice(1);
+        text += `\n📌 ${thuCap}, ngày ${moment(item.date).format("DD/MM/YYYY")}:\n`;
+      }
+      text += `• ${item.time || "--:--"}: ${item.content}\n`;
+      if (item.host) text += `   - Chủ trì: ${item.host}\n`;
+      if (item.participants) text += `   - Thành phần: ${item.participants}\n`;
+      if (item.location) text += `   - Địa điểm: ${item.location}\n`;
+    });
+
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("✅ Đã sao chép lịch chuẩn định dạng Zalo!", "success");
+    } catch (err) {
+      showToast("❌ Trình duyệt chặn copy tự động: " + err.message, "error");
+    }
+  };
+
+  // 🖨️ IN / XUẤT PDF TRỰC TIẾP KHỔ A4 NGANG CHUẨN QUỐC HIỆU
+  const handlePrintWorkSchedule = () => {
+    const approvedList = workSchedules
+      .filter(item =>
+        item.status === 'approved' &&
+        item.date &&
+        item.date >= exportStartDate &&
+        item.date <= exportEndDate
+      )
+      .sort((a, b) => a.date === b.date
+        ? (a.time || "").localeCompare(b.time || "")
+        : (a.date || "").localeCompare(b.date || "")
+      );
+
+    if (approvedList.length === 0) {
+      return showToast("❌ Chưa có lịch ĐÃ DUYỆT trong khung ngày này để in!", "error");
+    }
+
+    const fromFull = moment(exportStartDate).format("DD/MM/YYYY");
+    const toFull = moment(exportEndDate).format("DD/MM/YYYY");
+    const rowsHtml = approvedList.map((item, idx) => {
+      const thu = moment(item.date).format("dddd");
+      const thuCap = thu.charAt(0).toUpperCase() + thu.slice(1);
+      return `
+        <tr>
+          <td style="text-align:center">${idx + 1}</td>
+          <td style="text-align:center"><b>${thuCap}</b><br/>${moment(item.date).format("DD/MM/YYYY")}</td>
+          <td style="text-align:center"><b>${item.time || ""}</b></td>
+          <td>${item.content || ""}</td>
+          <td>${item.host || ""}</td>
+          <td>${item.participants || ""}</td>
+          <td>${item.location || ""}</td>
+        </tr>`;
+    }).join("");
+
+    const printWin = window.open("", "_blank");
+    printWin.document.write(`
+      <html>
+        <head>
+          <title>Lịch công tác tuần (${fromFull} - ${toFull})</title>
+          <style>
+            @page { size: A4 landscape; margin: 15mm; }
+            body { font-family: "Times New Roman", serif; font-size: 13pt; color: #000; }
+            .header { display: flex; justify-content: space-between; text-align: center; margin-bottom: 16px; }
+            .title { text-align: center; margin: 14px 0; }
+            .title h2 { margin: 0; font-size: 16pt; }
+            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+            th, td { border: 1px solid #000; padding: 6px 8px; vertical-align: top; }
+            th { background: #f3f4f6; text-align: center; }
+            .footer { display: flex; justify-content: space-between; margin-top: 22px; }
+          </style>
+        </head>
+        <body>
+          <div class="header">
+            <div>
+              <div>TÒA ÁN NHÂN DÂN TP. CẦN THƠ</div>
+              <div><b>TÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ</b></div>
+              <div style="margin-top:4px">Số: &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;/LCT-TA</div>
+            </div>
+            <div>
+              <div><b>CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM</b></div>
+              <div><b><u>Độc lập - Tự do - Hạnh phúc</u></b></div>
+              <div style="font-style:italic; margin-top:4px">Cần Thơ, ngày ${moment().format("DD")} tháng ${moment().format("MM")} năm ${moment().format("YYYY")}</div>
+            </div>
+          </div>
+          <div class="title">
+            <h2>LỊCH CÔNG TÁC TUẦN</h2>
+            <i>(Từ ngày ${fromFull} đến ngày ${toFull})</i>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="width:4%">STT</th>
+                <th style="width:12%">Thứ / Ngày</th>
+                <th style="width:7%">Giờ</th>
+                <th style="width:33%">Nội dung công việc</th>
+                <th style="width:14%">Chủ trì</th>
+                <th style="width:16%">Thành phần tham dự</th>
+                <th style="width:14%">Địa điểm</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+          <div class="footer">
+            <div style="font-size:11pt">
+              <b><i>Nơi nhận:</i></b><br/>
+              - TAND TP. Cần Thơ (để b/c);<br/>
+              - Lãnh đạo đơn vị;<br/>
+              - Các Thẩm phán, Thư ký, công chức;<br/>
+              - Lưu: VP.
+            </div>
+            <div style="text-align:center; min-width:220px">
+              <b>CHÁNH ÁN</b><br/>
+              <i>(Ký tên, đóng dấu)</i>
+            </div>
+          </div>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => printWin.print(), 300);
   };
 
   const handleSubmit = async () => {
@@ -3128,158 +3528,293 @@ const canApproveWork =
   }
       `}} />
 
-      <aside 
-        // 💡 Nền trong mờ (Glassmorphism): dùng backdrop-blur và bg-white/80
+      <aside
+        // 💡 Giữ nguyên nền trong mờ (Glassmorphism) và vị trí fixed z-20 của Ní
         className={`bg-white/80 backdrop-blur-md border-r border-slate-200 text-slate-700 flex flex-col h-screen fixed z-20 overflow-y-auto transition-all duration-300 ease-in-out ${
           user ? 'xl:flex' : 'hidden'
         } ${isCollapsed ? 'w-[70px]' : 'w-64'}`}
         style={{ fontFamily: "'Be Vietnam Pro', sans-serif", boxShadow: '2px 0 20px rgba(0,0,0,0.05)' }}
       >
-        
         {/* ======================================= */}
-        {/* LOGO & NÚT THU GỌN (ĐÃ THAY 3 GẠCH BẰNG LOGO) */}
+        {/* LOGO & NÚT THU GỌN */}
         {/* ======================================= */}
-        <div className="flex items-center justify-between h-24 px-4 border-b border-red-800 bg-red-700 sticky top-0 z-30">
+        <div className="flex items-center justify-between h-24 px-4 border-b border-red-800 bg-red-700 sticky top-0 z-30 shrink-0">
           {!isCollapsed && (
             <div className="flex items-center gap-3 overflow-hidden">
               <img src="/lgtoaan1.png" alt="Logo" className="w-10 h-10 flex-shrink-0 drop-shadow-md" />
               <div className="flex flex-col">
-                 <span className="font-bold text-yellow-100 text-[11px] uppercase tracking-widest">Tòa Án Nhân Dân</span>
-                 <span className="font-black text-yellow-400 text-[13px] uppercase tracking-wider truncate">KV9-Cần Thơ</span>
+                <span className="font-bold text-yellow-100 text-[11px] uppercase tracking-widest">Tòa Án Nhân Dân</span>
+                <span className="font-black text-yellow-400 text-[13px] uppercase tracking-wider truncate">KV9-Cần Thơ</span>
               </div>
             </div>
           )}
-          
-          {/* Nút bấm để Thu/Mở Sidebar */}
-          <button 
-            onClick={() => setIsCollapsed(!isCollapsed)} 
+
+          <button
+            type="button"
+            onClick={() => setIsCollapsed(!isCollapsed)}
             className={`p-2 hover:bg-red-800 rounded-lg text-red-100 transition-colors flex-shrink-0 ${isCollapsed ? 'mx-auto' : ''}`}
             title={isCollapsed ? "Mở rộng menu" : "Thu gọn menu"}
           >
             {isCollapsed ? (
-              /* KHI THU GỌN: Hiện Logo Tòa án thay cho 3 gạch */
               <img src="/lgtoaan1.png" alt="Logo" className="w-8 h-8 drop-shadow-md hover:scale-110 transition-transform" />
             ) : (
-              /* KHI MỞ RỘNG: Hiện dấu 3 gạch (Hoặc Ní có thể đổi thành mũi tên ◀) */
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
               </svg>
             )}
           </button>
         </div>
+
         {/* ======================================= */}
-        {/* DANH SÁCH MENU (CHỮ ĐẬM HƠN, RÕ HƠN) */}
+        {/* DANH SÁCH MENU PHÂN KHU VỰC RÕ RÀNG */}
         {/* ======================================= */}
-        <div className="p-3 space-y-1 mt-2">
-          {/* TRANG CHỦ */}
-          <div onClick={() => setViewMode("portal")} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${viewMode === 'portal' ? 'bg-slate-100 text-slate-900 font-bold' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}>
-            <span className="text-[17px]">🏠</span>{!isCollapsed && <span className="ml-3 text-[14px] font-bold">Trang chủ Portal</span>}
+        <div className="p-3 space-y-4 mt-1 flex-1">
+
+          {/* NHÓM 1: ĐIỀU HÀNH */}
+          <div>
+            {!isCollapsed ? (
+              <div className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-400">
+                Điều hành
+              </div>
+            ) : (
+              <div className="border-t border-slate-200/70 my-2" />
+            )}
+            <div className="space-y-1">
+              {/* TRANG CHỦ PORTAL */}
+              <div
+                onClick={() => setViewMode("portal")}
+                title="Trang chủ Portal"
+                className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'portal' ? 'bg-slate-100 text-slate-900 font-extrabold border-l-4 border-slate-700' : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-semibold'}`}
+              >
+                <span className="text-[17px]">🏠</span>
+                {!isCollapsed && <span className="ml-3 text-[13.5px]">Trang chủ Portal</span>}
+              </div>
+
+              {/* LỊCH CÔNG TÁC TUẦN & LỊCH THÁNG */}
+              {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan' || canApproveWork) && (
+                <>
+                  <div
+                    onClick={() => { setActiveTab("work_schedule"); setWorkViewMode("list"); setViewMode("app"); }}
+                    title="Lịch công tác tuần"
+                    className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'work_schedule' && workViewMode === 'list' ? 'bg-red-50 text-red-800 font-extrabold border-l-4 border-red-700' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                  >
+                    <span className="text-[17px]">🗓️</span>
+                    {!isCollapsed && <span className="ml-3 text-[13.5px]">Lịch công tác</span>}
+                  </div>
+
+                  <div
+                    onClick={() => { setActiveTab("work_schedule"); setWorkViewMode("month"); setViewMode("app"); }}
+                    title="Lịch tháng"
+                    className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'work_schedule' && workViewMode === 'month' ? 'bg-red-50 text-red-800 font-extrabold border-l-4 border-red-700' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                  >
+                    <span className="text-[17px]">📆</span>
+                    {!isCollapsed && <span className="ml-3 text-[13.5px]">Lịch tháng</span>}
+                  </div>
+                </>
+              )}
+
+              {/* QUẢN LÝ CÔNG VIỆC */}
+              {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
+                <div
+                  onClick={() => { setActiveTab("tasks"); setViewMode("app"); }}
+                  title="Quản lý công việc"
+                  className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'tasks' ? 'bg-blue-50 text-blue-800 font-extrabold border-l-4 border-blue-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                >
+                  <span className="text-[17px]">📋</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Quản lý công việc</span>}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* LỊCH XÉT XỬ (ĐẬM HƠN) */}
-          <div onClick={() => { setActiveTab("trial"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'trial' ? 'bg-blue-50 text-blue-800 font-extrabold border-l-4 border-blue-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}>
-            <span className="text-[17px]">📅</span>{!isCollapsed && <span className="ml-3 text-[14px]">Lịch xét xử</span>}
+          {/* NHÓM 2: XÉT XỬ */}
+          <div className="pt-3 border-t border-slate-200/70">
+            {!isCollapsed && (
+              <div className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-400">
+                Xét xử
+              </div>
+            )}
+            <div className="space-y-1">
+              {/* LỊCH XÉT XỬ */}
+              <div
+                onClick={() => { setActiveTab("trial"); setViewMode("app"); }}
+                title="Lịch xét xử"
+                className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'trial' ? 'bg-blue-50 text-blue-800 font-extrabold border-l-4 border-blue-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+              >
+                <span className="text-[17px]">📅</span>
+                {!isCollapsed && <span className="ml-3 text-[13.5px]">Lịch xét xử</span>}
+              </div>
+
+              {/* HỘI THẨM NHÂN DÂN (MỞ MODAL LỊCH THÁNG) */}
+              <div
+                onClick={() => setHtndModalOpen(true)}
+                title="Lịch Hội thẩm nhân dân"
+                className="flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold"
+              >
+                <span className="text-[17px]">👥</span>
+                {!isCollapsed && <span className="ml-3 text-[13.5px]">Hội thẩm nhân dân</span>}
+              </div>
+
+              {/* PHÂN ÁN TỰ ĐỘNG */}
+              {canAssignCases && (
+                <div
+                  onClick={() => { setActiveTab("nhap_an"); setViewMode("app"); }}
+                  title="Phân án tự động"
+                  className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'nhap_an' ? 'bg-indigo-50 text-indigo-800 font-extrabold border-l-4 border-indigo-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                >
+                  <span className="text-[17px]">🔄</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Phân án tự động</span>}
+                </div>
+              )}
+
+              {/* GIÁM SÁT PHÂN ÁN */}
+              {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
+                <div
+                  onClick={() => { setActiveTab("giam_sat"); setViewMode("app"); }}
+                  title="Giám sát phân án"
+                  className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'giam_sat' ? 'bg-amber-50 text-amber-800 font-extrabold border-l-4 border-amber-500' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                >
+                  <span className="text-[17px]">📝</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Giám sát phân án</span>}
+                </div>
+              )}
+
+              {/* LỊCH THẨM ĐỊNH */}
+              {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
+                <div
+                  onClick={() => { setActiveTab("inspection"); setViewMode("app"); }}
+                  title="Lịch thẩm định"
+                  className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'inspection' ? 'bg-teal-50 text-teal-800 font-extrabold border-l-4 border-teal-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                >
+                  <span className="text-[17px]">🌍</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Lịch thẩm định</span>}
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* PHÂN ÁN */}
-          {canAssignCases && (
-            <div onClick={() => { setActiveTab("nhap_an"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'nhap_an' ? 'bg-indigo-50 text-indigo-800 font-extrabold border-l-4 border-indigo-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}>
-              <span className="text-[17px]">🔄</span>{!isCollapsed && <span className="ml-3 text-[14px]">Phân án tự động</span>}
+          {/* NHÓM 3: VĂN BẢN & BÁO CÁO */}
+          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan' || canApproveWork) && (
+            <div className="pt-3 border-t border-slate-200/70">
+              {!isCollapsed && (
+                <div className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-400">
+                  Văn bản & Báo cáo
+                </div>
+              )}
+              <div className="space-y-1">
+                {/* XUẤT LỊCH TUẦN */}
+                <div
+                  onClick={() => { setActiveTab("work_schedule"); setWorkPreviewOpen(true); setViewMode("app"); }}
+                  title="Xuất lịch tuần"
+                  className="flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold"
+                >
+                  <span className="text-[17px]">🖨️</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Xuất lịch tuần</span>}
+                </div>
+
+                {/* BÁO CÁO THỐNG KÊ */}
+                {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
+                  <div
+                    onClick={() => { setActiveTab("report"); setViewMode("app"); }}
+                    title="Báo cáo thống kê"
+                    className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'report' ? 'bg-blue-50 text-blue-800 font-extrabold border-l-4 border-blue-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                  >
+                    <span className="text-[17px]">📊</span>
+                    {!isCollapsed && <span className="ml-3 text-[13.5px]">Báo cáo thống kê</span>}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
-          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
-    <div onClick={() => { setActiveTab("giam_sat"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'giam_sat' ? 'bg-amber-50 text-amber-800 font-extrabold border-l-4 border-amber-500' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}>
-      <span className="text-[17px]">📝</span>{!isCollapsed && <span className="ml-3 text-[14px]">Giám sát phân án</span>}
-    </div>
-  )}
+          {/* NHÓM 4: HỆ THỐNG (QUẢN TRỊ) */}
+          {canManageUsers && !isPublicView && (
+            <div className="pt-3 border-t border-slate-200/70">
+              {!isCollapsed && (
+                <div className="px-3 mb-1.5 text-[10px] font-extrabold uppercase tracking-[0.14em] text-slate-400">
+                  Hệ thống
+                </div>
+              )}
+              <div
+                onClick={() => !isCollapsed && setIsSystemMenuOpen(!isSystemMenuOpen)}
+                title="Cấu hình chung"
+                className="flex items-center justify-between px-3 py-2.5 rounded-lg cursor-pointer text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-semibold transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  <span className="text-[17px]">⚙️</span>
+                  {!isCollapsed && <span className="text-[13px] font-bold">Cấu hình chung</span>}
+                </div>
+                {!isCollapsed && (
+                  <span className="text-[10px] text-slate-400">{isSystemMenuOpen ? "▼" : "▶"}</span>
+                )}
+              </div>
 
-          {/* LỊCH THẨM ĐỊNH (ĐẬM HƠN) */}
-          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
-            <div onClick={() => { setActiveTab("inspection"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'inspection' ? 'bg-teal-50 text-teal-800 font-extrabold border-l-4 border-teal-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}>
-              <span className="text-[17px]">🌍</span>{!isCollapsed && <span className="ml-3 text-[14px]">Lịch thẩm định</span>}
-            </div>
-          )}
-        
-          {/* LỊCH CÔNG TÁC ĐƠN VỊ */}
-          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan'|| canApproveWork) && (
-            <div onClick={() => { setActiveTab("work_schedule"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'work_schedule' ? 'bg-indigo-50 text-indigo-800 font-extrabold border-l-4 border-indigo-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}>
-              <span className="text-[17px]">🗓️</span>{!isCollapsed && <span className="ml-3 text-[14px]">Lịch công tác</span>}
-            </div>
-          )}
-
-          {/* 💡 BỔ SUNG: BÁO CÁO */}
-          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
-            <div onClick={() => { setActiveTab("report"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'report' ? 'bg-blue-50 text-blue-800 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}>
-              <span className="text-[17px]">📊</span>{!isCollapsed && <span className="ml-3 text-[13px] font-medium">Báo cáo thống kê</span>}
-            </div>
-          )}
-
-          {/* 💡 BỔ SUNG: QUẢN LÝ CÔNG VIỆC */}
-          {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
-            <div onClick={() => { setActiveTab("tasks"); setViewMode("app"); }} className={`flex items-center px-3 py-3 rounded-lg cursor-pointer transition-colors ${activeTab === 'tasks' ? 'bg-blue-50 text-blue-800 font-bold' : 'text-slate-500 hover:bg-slate-50'}`}>
-              <span className="text-[17px]">📝</span>{!isCollapsed && <span className="ml-3 text-[13px] font-medium">Quản lý công việc</span>}
+              {isSystemMenuOpen && !isCollapsed && (
+                <div className="pl-9 mt-1 space-y-1">
+                  <div
+                    onClick={() => { setActiveTab("roles"); setViewMode("app"); }}
+                    className={`px-3 py-2 rounded-md text-[13px] cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'roles' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-500 hover:bg-slate-50 hover:text-blue-700'}`}
+                  >
+                    Phân Quyền
+                  </div>
+                  <div
+                    onClick={() => { setActiveTab("config_judges"); setViewMode("app"); }}
+                    className={`px-3 py-2 rounded-md text-[13px] cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'config_judges' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-500 hover:bg-slate-50 hover:text-blue-700'}`}
+                  >
+                    Thẩm phán
+                  </div>
+                  <div
+                    onClick={() => { setActiveTab("logs"); setViewMode("app"); }}
+                    className={`px-3 py-2 rounded-md text-[13px] cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'logs' ? 'bg-blue-50 text-blue-700 font-bold' : 'text-slate-500 hover:bg-slate-50 hover:text-blue-700'}`}
+                  >
+                    Nhật ký thao tác
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* QUẢN TRỊ */}
-        {canManageUsers && !isPublicView && (
-          <div className="mt-4 pt-4 border-t border-slate-100 px-3">
-            <div onClick={() => !isCollapsed && setIsSystemMenuOpen(!isSystemMenuOpen)} className="flex items-center justify-between px-3 py-3 rounded-lg cursor-pointer text-slate-400 hover:bg-slate-50">
-              <div className="flex items-center gap-3"><span className="text-[17px]">⚙️</span>{!isCollapsed && <span className="text-[11px] font-bold uppercase tracking-widest">Cấu hình chung</span>}</div>
-            </div>
-            {isSystemMenuOpen && !isCollapsed && (
-              <div className="pl-9 mt-1 space-y-1">
-                <div onClick={() => setActiveTab("roles")} className="px-3 py-2 text-[13px] text-slate-500 cursor-pointer hover:text-blue-700">Phân Quyền</div>
-                <div onClick={() => setActiveTab("config_judges")} className="px-3 py-2 text-[13px] text-slate-500 cursor-pointer hover:text-blue-700">Thẩm phán</div>
-                <div onClick={() => setActiveTab("logs")} className="px-3 py-2 text-[13px] text-slate-500 cursor-pointer hover:text-blue-700">Nhật ký thao tác</div>
-              </div> 
-            )}
-          </div>
-        )}
-{/* ========================================================= */}
+        {/* ========================================================= */}
         {/* KHU VỰC THÔNG TIN TÀI KHOẢN & ĐĂNG XUẤT (DƯỚI CÙNG MENU) */}
         {/* ========================================================= */}
         {user && (
-          <div className="p-3 border-t border-gray-200 mt-auto bg-gray-50/50">
-            <div className="flex items-center gap-2.5 mb-2.5">
-              
-              {/* Avatar thu nhỏ (w-8 h-8) giữ nguyên logic lấy tên của Ní */}
+          <div className="p-3 border-t border-gray-200 mt-auto bg-gray-50/50 shrink-0">
+            <div className={`flex items-center ${isCollapsed ? 'justify-center mb-2' : 'gap-2.5 mb-2.5'}`}>
               <div className="w-8 h-8 rounded-full bg-indigo-600 text-white flex items-center justify-center text-xs font-bold shrink-0 shadow-sm">
                 {userFullName ? userFullName.charAt(0).toUpperCase() : user?.email?.charAt(0).toUpperCase() || "U"}
               </div>
-              
-              {/* Text thông tin mỏng lại */}
-              <div className="overflow-hidden flex-1">
-                <p className="text-[13px] font-semibold text-gray-700 truncate leading-tight" title={userFullName || "Cán bộ Tòa án"}>
-                  {userFullName || "Cán bộ Tòa án"}
-                </p>
-                <p className="text-[11px] text-gray-500 truncate mt-0.5" title={user.email}>
-                  {user.email}
-                </p>
-              </div>
+              {!isCollapsed && (
+                <div className="overflow-hidden flex-1">
+                  <p className="text-[13px] font-semibold text-gray-700 truncate leading-tight" title={userFullName || "Cán bộ Tòa án"}>
+                    {userFullName || "Cán bộ Tòa án"}
+                  </p>
+                  <p className="text-[11px] text-gray-500 truncate mt-0.5" title={user.email}>
+                    {user.email}
+                  </p>
+                </div>
+              )}
             </div>
 
-            {/* Nút đăng xuất style viền mỏng, chữ nhỏ, nền nhạt - Giữ nguyên hàm onClick xịn của Ní */}
             <button
+              type="button"
               onClick={() => {
                 if (window.confirm("👋 Bạn có chắc chắn muốn đăng xuất khỏi hệ thống?")) {
                   signOut(auth).then(() => {
                     showToast("Đã đăng xuất thành công!", "success");
-                    // Chuyển view về trang public hoặc reset state tùy logic của Ní
-                    setIsPublicView(true); 
+                    setIsPublicView(true);
                   }).catch((error) => {
                     showToast("Lỗi đăng xuất: " + error.message, "error");
                   });
                 }
               }}
+              title="Đăng xuất"
               className="w-full flex items-center justify-center gap-1.5 py-1.5 text-[12px] font-medium text-red-600 bg-red-50 border border-red-100 hover:bg-red-100 hover:text-red-700 rounded transition-all duration-200"
             >
-              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5">
+              <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor" className="w-3.5 h-3.5 shrink-0">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l-3 3m0 0l3 3m-3-3h12.75" />
               </svg>
-              Đăng xuất
+              {!isCollapsed && <span>Đăng xuất</span>}
             </button>
           </div>
         )}
@@ -4323,94 +4858,129 @@ const canApproveWork =
   <QuanLyThamPhan db={db} showToast={showToast} />
 )}
 
-{activeTab === "work_schedule" && (
-  <div className="animate-fadeIn space-y-8 max-w-7xl mx-auto">
-    <div className="bg-indigo-800 p-8 rounded-2xl text-white shadow-xl flex justify-between items-center">
-      <div>
-        <h2 className="text-3xl font-black uppercase tracking-widest text-indigo-100">Lịch Công Tác Đơn Vị</h2>
-        <p className="opacity-80 font-bold uppercase text-[11px] mt-1 tracking-[0.2em]">Quy trình: Thư ký đăng ký ➔ Lãnh đạo phê duyệt</p>
-      </div>
-      <div className="text-5xl">🗓️</div>
-    </div>
+{activeTab === "work_schedule" && (() => {
+  // 1. Lọc danh sách trong khung ngày đang chọn để tính 4 thẻ KPI
+  const rangeSchedules = workSchedules.filter(item =>
+    item.date &&
+    (!exportStartDate || item.date >= exportStartDate) &&
+    (!exportEndDate || item.date <= exportEndDate)
+  );
+  const totalCount = rangeSchedules.length;
+  const approvedCount = rangeSchedules.filter(i => i.status === 'approved').length;
+  const pendingCount = rangeSchedules.filter(i => i.status === 'pending').length;
+  const approvedRate = totalCount > 0 ? Math.round((approvedCount / totalCount) * 100) : 0;
 
-    {/* KHU VỰC NHẬP LỊCH (Mở cho tất cả Thư ký) */}
-    <div className="bg-white p-6 rounded-2xl shadow-lg border border-gray-200">
-      <h3 className="font-black text-indigo-900 uppercase mb-4 border-b pb-2 flex items-center gap-2">✍️ Đăng ký lịch công tác mới</h3>
-      <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
-        
-        <div className="md:col-span-2">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Ngày</label>
-          <input type="date" value={workForm.date} onChange={e => setWorkForm({...workForm, date: e.target.value})} className={inputBase} />
-        </div>
-        
-        <div className="md:col-span-2">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Giờ</label>
-          <input type="time" value={workForm.time} onChange={e => setWorkForm({...workForm, time: e.target.value})} className={inputBase} />
+  // 2. Lọc thêm theo trạng thái thẻ KPI đang chọn và gom nhóm theo Ngày
+  const filteredSchedules = rangeSchedules.filter(item =>
+    workStatusFilter === "all" || item.status === workStatusFilter
+  );
+  const groupedByDate = Object.entries(
+    filteredSchedules.reduce((acc, item) => {
+      if (!acc[item.date]) acc[item.date] = [];
+      acc[item.date].push(item);
+      return acc;
+    }, {})
+  ).sort(([d1], [d2]) => d1.localeCompare(d2));
+
+  // Danh sách đã duyệt dành riêng cho Modal Xem trước / Xuất lịch
+  const approvedPreviewList = rangeSchedules
+    .filter(i => i.status === 'approved')
+    .sort((a, b) => a.date === b.date
+      ? (a.time || "").localeCompare(b.time || "")
+      : (a.date || "").localeCompare(b.date || "")
+    );
+
+  // Điều hướng nhanh lùi / tiến 1 tuần
+  const shiftWeek = (delta) => {
+    setExportStartDate(moment(exportStartDate).add(delta, 'weeks').startOf('isoWeek').format("YYYY-MM-DD"));
+    setExportEndDate(moment(exportStartDate).add(delta, 'weeks').endOf('isoWeek').format("YYYY-MM-DD"));
+  };
+
+  const openCreateModal = () => {
+    setEditingWorkId(null);
+    setWorkForm({
+      date: moment().format("YYYY-MM-DD"),
+      time: "07:30",
+      content: "",
+      host: "",
+      participants: "Toàn thể cơ quan",
+      location: "Phòng họp"
+    });
+    setWorkModalOpen(true);
+  };
+
+  const openEditModal = (item) => {
+    setEditingWorkId(item.id);
+    setWorkForm({
+      date: item.date || moment().format("YYYY-MM-DD"),
+      time: item.time || "07:30",
+      content: item.content || "",
+      host: item.host || "",
+      participants: item.participants || "",
+      location: item.location || ""
+    });
+    setWorkModalOpen(true);
+  };
+
+  return (
+    <div className="animate-fadeIn space-y-5 max-w-7xl mx-auto bg-[#FAF8F6] p-5 rounded-2xl border border-[#EFEAE6]">
+
+      {/* THANH TIÊU ĐỀ TRÊN CÙNG GIỐNG MẪU */}
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-[#E9E2DC]">
+        <div>
+          <h2 className="text-2xl font-extrabold text-[#1F1A17] tracking-tight">Lịch công tác đơn vị</h2>
+          <p className="text-[11px] font-bold uppercase tracking-widest text-[#7A6F67] mt-0.5">
+            TÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ
+          </p>
         </div>
 
-        <div className="md:col-span-8">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Nội dung công việc <span className="text-red-500">*</span></label>
-          <input type="text" placeholder="VD: Họp giao ban cơ quan tuần..." value={workForm.content} onChange={e => setWorkForm({...workForm, content: e.target.value})} className={inputBase} />
-        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Nhãn trạng thái đồng bộ */}
+          <span className="inline-flex items-center gap-1.5 bg-white border border-[#E7E1DC] text-emerald-700 text-xs font-semibold px-3 py-2 rounded-xl shadow-xs">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+            Đã đồng bộ {moment().format("HH:mm")}
+          </span>
 
-        <div className="md:col-span-4">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Chủ trì</label>
-          <input type="text" placeholder="VD: Đ/c Nhung - Chánh án" value={workForm.host} onChange={e => setWorkForm({...workForm, host: e.target.value})} className={inputBase} />
-        </div>
-
-        <div className="md:col-span-4">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Thành phần tham dự</label>
-          <input type="text" placeholder="VD: Toàn thể đơn vị" value={workForm.participants} onChange={e => setWorkForm({...workForm, participants: e.target.value})} className={inputBase} />
-        </div>
-
-        <div className="md:col-span-4">
-          <label className="block text-xs font-black uppercase text-gray-500 mb-2">Địa điểm</label>
-          <input type="text" placeholder="VD: Phòng họp lầu 1" value={workForm.location} onChange={e => setWorkForm({...workForm, location: e.target.value})} className={inputBase} />
-        </div>
-
-        <div className="md:col-span-12 mt-2">
-          <button 
-            onClick={async () => {
-              if (!workForm.content) return showToast("Vui lòng nhập nội dung công việc!", "error");
-              try {
-                const { collection, addDoc } = await import('firebase/firestore');
-                // Nếu là Admin/Chánh án nhập thì Duyệt luôn, nếu là Thư ký thì Chờ duyệt
-                const isAutoApprove = canApproveWork; 
-                await addDoc(collection(db, "work_schedules"), {
-                  ...workForm,
-                  status: isAutoApprove ? 'approved' : 'pending',
-                  createdAt: moment().toISOString(),
-                  createdBy: user?.email
-                });
-                showToast(isAutoApprove ? "✅ Đã lưu lịch (Đã duyệt)!" : "⏳ Đã gửi đăng ký, chờ Lãnh đạo duyệt!", "success");
-                setWorkForm({ ...workForm, content: "", host: "" }); 
-              } catch(e) {
-                showToast("Lỗi đăng ký lịch: " + e.message, "error");
-              }
-            }} 
-            className={`w-full text-white font-black py-4 rounded-xl uppercase shadow-md active:scale-95 transition-all text-sm tracking-widest ${canApproveWork ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-amber-600 hover:bg-amber-700'}`}
->
-  {canApproveWork ? "LƯU LỊCH (TỰ ĐỘNG DUYỆT)" : "ĐĂNG KÝ LỊCH (CHỜ PHÊ DUYỆT)"}
+          {/* Nút mở Modal Xem trước / Xuất lịch */}
+          <button
+            type="button"
+            onClick={() => setWorkPreviewOpen(true)}
+            className="bg-white hover:bg-[#F5F0EC] text-[#3B2E2A] border border-[#DFD6CF] text-xs font-bold px-3.5 py-2 rounded-xl shadow-xs transition-colors flex items-center gap-1.5"
+          >
+            📄 Xuất lịch tuần
           </button>
+
+          {/* Nút + Thêm lịch màu đỏ đô */}
+          {(canApproveWork || userRole === 'thuky') && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="bg-[#8B1A1A] hover:bg-[#701313] text-white text-xs font-bold px-4 py-2 rounded-xl shadow-sm active:scale-95 transition-all flex items-center gap-1.5"
+            >
+              <span className="text-sm leading-none">+</span> Thêm lịch
+            </button>
+          )}
         </div>
       </div>
-    </div>
 
-    {/* BẢNG HIỂN THỊ LỊCH CÔNG TÁC */}
-    <div className="bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-200">
-      <div className="bg-indigo-50 p-4 border-b border-indigo-100 flex flex-col lg:flex-row lg:justify-between lg:items-center gap-3">
-        <h3 className="font-black uppercase text-indigo-900">Danh sách lịch công tác</h3>
-
-        {/* BỘ CHỌN KHUNG THỜI GIAN + NÚT XUẤT EXCEL */}
+      {/* THANH CHỌN KHUNG THỜI GIAN & TUẦN */}
+      <div className="bg-white p-3 rounded-2xl border border-[#EFE9E4] shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Nút chọn nhanh Tuần này / Tuần sau */}
+          <button
+            type="button"
+            onClick={() => shiftWeek(-1)}
+            className="px-2.5 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-bold"
+            title="Tuần trước"
+          >
+            ◀
+          </button>
           <button
             type="button"
             onClick={() => {
               setExportStartDate(moment().startOf('isoWeek').format("YYYY-MM-DD"));
               setExportEndDate(moment().endOf('isoWeek').format("YYYY-MM-DD"));
             }}
-            className="bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold py-1.5 px-2.5 rounded-lg text-[11px] transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-[#FDF2F2] hover:bg-[#FCE4E4] text-[#8B1A1A] text-xs font-bold border border-[#F3D1D1] transition-colors"
           >
             Tuần này
           </button>
@@ -4420,141 +4990,601 @@ const canApproveWork =
               setExportStartDate(moment().add(1, 'weeks').startOf('isoWeek').format("YYYY-MM-DD"));
               setExportEndDate(moment().add(1, 'weeks').endOf('isoWeek').format("YYYY-MM-DD"));
             }}
-            className="bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold py-1.5 px-2.5 rounded-lg text-[11px] transition-colors"
+            className="px-3 py-1.5 rounded-lg bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold border border-gray-200 transition-colors"
           >
             Tuần sau
           </button>
+          <button
+            type="button"
+            onClick={() => shiftWeek(1)}
+            className="px-2.5 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-50 text-gray-600 text-xs font-bold"
+            title="Tuần kế tiếp"
+          >
+            ▶
+          </button>
+        </div>
+        {/* CHUYỂN ĐỔI CHẾ ĐỘ DANH SÁCH / LỊCH THÁNG */}
+<div className="inline-flex bg-[#F3ECE7] p-1 rounded-xl border border-[#E5DBD4]">
+  <button
+    type="button"
+    onClick={() => setWorkViewMode("list")}
+    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${workViewMode === "list" ? "bg-white text-[#8B1A1A] shadow-xs" : "text-gray-600 hover:text-gray-900"}`}
+  >
+    📋 Danh sách
+  </button>
+  <button
+    type="button"
+    onClick={() => setWorkViewMode("month")}
+    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${workViewMode === "month" ? "bg-white text-[#8B1A1A] shadow-xs" : "text-gray-600 hover:text-gray-900"}`}
+  >
+    📆 Lịch tháng
+  </button>
+</div>
 
-          {/* Ô chọn Từ ngày - Đến ngày */}
-          <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-indigo-200">
-            <span className="text-[10px] font-black text-gray-500 uppercase">Từ:</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 bg-[#FAF8F6] px-3 py-1.5 rounded-xl border border-[#E7E1DC]">
+            <span className="text-[11px] font-bold text-gray-500">Từ:</span>
             <input
               type="date"
               value={exportStartDate}
               onChange={e => setExportStartDate(e.target.value)}
-              className="text-[11px] font-bold text-gray-700 outline-none cursor-pointer"
+              className="bg-transparent text-xs font-bold text-gray-800 outline-none cursor-pointer"
             />
-            <span className="text-[10px] font-black text-gray-500 uppercase ml-1">Đến:</span>
+            <span className="text-[11px] font-bold text-gray-500 ml-1">Đến:</span>
             <input
               type="date"
               value={exportEndDate}
               onChange={e => setExportEndDate(e.target.value)}
-              className="text-[11px] font-bold text-gray-700 outline-none cursor-pointer"
+              className="bg-transparent text-xs font-bold text-gray-800 outline-none cursor-pointer"
             />
           </div>
-
-          {/* Nút Xuất Excel */}
           <button
-            onClick={handleExportWorkSchedule}
-            className="bg-green-600 hover:bg-green-700 text-white font-black py-2 px-4 rounded-lg shadow-sm hover:shadow-md transition-all text-[11px] uppercase flex items-center gap-2 active:scale-95"
+            type="button"
+            onClick={handleCopyWorkZalo}
+            className="bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold px-3 py-1.5 rounded-xl transition-colors"
           >
-            <span className="text-sm">📊</span> XUẤT EXCEL
+            📋 Copy Zalo
           </button>
         </div>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-[12px]">
-          <thead>
-            <tr className="bg-gray-100 text-gray-500 uppercase font-black">
-              <th className="p-3 border-b text-center w-[12%]">Ngày / Giờ</th>
-              <th className="p-3 border-b w-[33%]">Nội dung</th>
-              <th className="p-3 border-b w-[20%]">Chủ trì / Tham dự</th>
-              <th className="p-3 border-b w-[20%]">Địa điểm</th>
-              <th className="p-3 border-b text-center w-[15%]">Trạng thái</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-100">
-            {workSchedules
-              .filter(item => moment(item.date).isSameOrAfter(moment().startOf('isoWeek')))
-              .map(item => (
-              <tr key={item.id} className={`transition-colors group ${item.status === 'pending' ? 'bg-amber-50/30' : 'hover:bg-indigo-50/30'}`}>
-                <td className="p-3 text-center align-top border-r border-gray-100">
-                  <p className="font-black text-indigo-700 text-[13px]">{moment(item.date).format("DD/MM/YYYY")}</p>
-                  <p className="text-gray-500 font-bold mt-1 text-[11px] uppercase bg-gray-100 rounded inline-block px-2">{moment(item.date).format("dddd")}</p>
-                  <p className="text-red-600 font-black mt-2 text-lg">{item.time}</p>
-                </td>
-                <td className="p-3 align-top">
-                  <p className={`font-black text-[14px] leading-tight mb-2 uppercase ${item.status === 'pending' ? 'text-amber-800' : 'text-gray-800'}`}>{item.content}</p>
-                  <p className="text-[10px] text-gray-400 italic">Đăng ký bởi: {item.createdBy?.split('@')[0]}</p>
-                  {item.approvedBy && (
-    <p className="text-[10px] text-emerald-600 italic">
-      Đã duyệt bởi: {item.approvedBy.split('@')[0]}
-    </p>
-  )}
-                </td>
-                <td className="p-3 align-top space-y-2">
-                  <div>
-                    <span className="text-[9px] font-black text-gray-400 uppercase block mb-0.5">Chủ trì</span>
-                    <span className="font-bold text-indigo-900">{item.host || "---"}</span>
-                  </div>
-                  <div>
-                    <span className="text-[9px] font-black text-gray-400 uppercase block mb-0.5">Tham dự</span>
-                    <span className="font-bold text-emerald-700">{item.participants || "---"}</span>
-                  </div>
-                </td>
-                <td className="p-3 align-top">
-                  <span className="bg-indigo-50 text-indigo-800 border border-indigo-100 px-3 py-1.5 rounded-lg text-[11px] font-black uppercase">
-                    📍 {item.location || "---"}
-                  </span>
-                </td>
-                <td className="p-3 text-center align-top">
-                  
-                  {/* HUY HIỆU TRẠNG THÁI */}
-                  {item.status === 'pending' ? (
-                    <span className="bg-amber-100 text-amber-700 border border-amber-300 font-black px-2 py-1 rounded text-[10px] uppercase block mb-2 shadow-sm">⏳ Chờ duyệt</span>
-                  ) : (
-                    <span className="bg-emerald-100 text-emerald-700 border border-emerald-300 font-black px-2 py-1 rounded text-[10px] uppercase block mb-2 shadow-sm">✅ Đã duyệt</span>
-                  )}
 
-                  {/* NÚT DUYỆT (Chỉ Admin/Chánh án mới thấy) */}
-                  {canApproveWork && item.status === 'pending' && (
-  <button 
-    onClick={async () => {
-      const { doc, updateDoc } = await import('firebase/firestore');
-      await updateDoc(doc(db, "work_schedules", item.id), {
-        status: 'approved',
-        approvedBy: user?.email,
-        approvedAt: moment().toISOString()
-      });
-      showToast("✅ Đã phê duyệt lịch!", "success");
-    }}
-    className="bg-emerald-500 hover:bg-emerald-600 text-white w-full text-[10px] font-bold py-1.5 rounded mb-1 shadow transition-colors"
-  >
-    PHÊ DUYỆT
-  </button>
-)}
+      {/* 4 THẺ KPI THỐNG KÊ (BẤM ĐỂ LỌC BẢNG) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          onClick={() => setWorkStatusFilter("all")}
+          className={`bg-white p-4 rounded-2xl border cursor-pointer transition-all flex items-center gap-3.5 ${workStatusFilter === "all" ? "border-[#8B1A1A] ring-2 ring-[#8B1A1A]/10 shadow-sm" : "border-[#EFE9E4] hover:border-gray-300"}`}
+        >
+          <div className="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-lg shrink-0">🗓️</div>
+          <div>
+            <div className="text-2xl font-black text-gray-900 leading-none">{totalCount}</div>
+            <div className="text-xs text-gray-500 font-medium mt-1">Tổng lịch công tác</div>
+          </div>
+        </div>
 
-                  {/* NÚT XÓA (Admin luôn thấy. Thư ký chỉ thấy nếu là lịch do mình tạo VÀ chưa được duyệt) */}
-                  {(canApproveWork || (item.createdBy === user?.email && item.status === 'pending')) && (
-                    <button 
-                      onClick={async () => {
-                        if(confirm("⚠️ Xác nhận xóa lịch công tác này?")) {
-                          const { doc, deleteDoc } = await import('firebase/firestore');
-                          await deleteDoc(doc(db, "work_schedules", item.id));
-                          showToast("Đã xóa lịch!", "success");
-                        }
-                      }}
-                      className="text-red-600 hover:text-white bg-red-50 hover:bg-red-500 border border-red-200 w-full text-[10px] font-bold py-1.5 rounded transition-colors"
-                    >
-                      XÓA
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {workSchedules.filter(item => moment(item.date).isSameOrAfter(moment().startOf('isoWeek'))).length === 0 && (
-              <tr>
-                <td colSpan="5" className="p-10 text-center text-gray-400 font-bold italic uppercase">
-                  Tuần này chưa có lịch công tác nào
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        <div
+          onClick={() => setWorkStatusFilter("approved")}
+          className={`bg-white p-4 rounded-2xl border cursor-pointer transition-all flex items-center gap-3.5 ${workStatusFilter === "approved" ? "border-emerald-600 ring-2 ring-emerald-500/10 shadow-sm" : "border-[#EFE9E4] hover:border-gray-300"}`}
+        >
+          <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-lg shrink-0">✅</div>
+          <div>
+            <div className="text-2xl font-black text-gray-900 leading-none">{approvedCount}/{totalCount}</div>
+            <div className="text-xs text-gray-500 font-medium mt-1">Lịch đã phê duyệt</div>
+          </div>
+        </div>
+
+        <div
+          onClick={() => setWorkStatusFilter("pending")}
+          className={`bg-white p-4 rounded-2xl border cursor-pointer transition-all flex items-center gap-3.5 ${workStatusFilter === "pending" ? "border-amber-500 ring-2 ring-amber-500/10 shadow-sm" : "border-[#EFE9E4] hover:border-gray-300"}`}
+        >
+          <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-lg shrink-0">⏳</div>
+          <div>
+            <div className="text-2xl font-black text-gray-900 leading-none">{pendingCount}</div>
+            <div className="text-xs text-gray-500 font-medium mt-1">Lịch đang chờ duyệt</div>
+          </div>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-[#EFE9E4] flex items-center gap-3.5">
+          <div className="w-11 h-11 rounded-xl bg-rose-50 text-[#8B1A1A] flex items-center justify-center text-lg shrink-0">📊</div>
+          <div>
+            <div className="text-2xl font-black text-gray-900 leading-none">{approvedRate}%</div>
+            <div className="text-xs text-gray-500 font-medium mt-1">Tỷ lệ hoàn tất phê duyệt</div>
+          </div>
+        </div>
       </div>
+
+      {/* BẢNG DANH SÁCH GOM NHÓM THEO NGÀY */}
+      {workViewMode === "list" ? (
+        <div className="bg-white rounded-2xl border border-[#EFE9E4] shadow-xs overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-[13px]">
+              <thead>
+                <tr className="bg-[#FAF8F6] text-[#6B5F57] text-[11px] font-bold border-b border-[#EFE9E4]">
+                  <th className="py-3.5 px-4 w-[13%]">Giờ & Trạng thái</th>
+                  <th className="py-3.5 px-4 w-[34%]">Nội dung công việc</th>
+                  <th className="py-3.5 px-4 w-[15%]">Chủ trì</th>
+                  <th className="py-3.5 px-4 w-[16%]">Thành phần tham dự</th>
+                  <th className="py-3.5 px-4 w-[12%]">Địa điểm</th>
+                  <th className="py-3.5 px-4 w-[10%] text-right">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F3EEEA]">
+                {groupedByDate.map(([dateKey, items]) => {
+                  const thu = moment(dateKey).format("dddd");
+                  const thuCap = thu ? thu.charAt(0).toUpperCase() + thu.slice(1) : "";
+                  return (
+                    <React.Fragment key={dateKey}>
+                      {/* DÒNG TIÊU ĐỀ GOM NHÓM NGÀY */}
+                      <tr className="bg-[#FDF8F6]">
+                        <td colSpan="6" className="py-2.5 px-4 border-y border-[#F2E7E3]">
+                          <span className="font-extrabold text-[#8B1A1A] text-[13px]">
+                            {thuCap}, ngày {moment(dateKey).format("DD/MM/YYYY")}
+                          </span>
+                          <span className="text-[#8C7F77] text-xs font-semibold ml-2">
+                            • {items.length} sự kiện
+                          </span>
+                        </td>
+                      </tr>
+
+                      {/* CÁC DÒNG SỰ KIỆN TRONG NGÀY */}
+                      {items.map(item => (
+                        <tr key={item.id} className="hover:bg-[#FCF9F7] transition-colors">
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-bold text-gray-900 text-[14px]">{item.time || "--:--"}</div>
+                            {item.status === 'pending' ? (
+                              <span className="inline-block mt-1.5 bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold px-2 py-0.5 rounded-md">
+                                Chờ phê duyệt
+                              </span>
+                            ) : (
+                              <span className="inline-block mt-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2 py-0.5 rounded-md">
+                                ✓ Đã duyệt
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <div className="font-semibold text-gray-900 leading-snug">{item.content}</div>
+                            <div className="text-[11px] text-gray-400 mt-1 space-x-2">
+                              <span>Đăng ký: {item.createdBy?.split('@')[0] || "---"}</span>
+                              {item.approvedBy && (
+                                <span className="text-emerald-600">• Duyệt: {item.approvedBy.split('@')[0]}</span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top text-gray-700 font-medium">
+                            {item.host || "---"}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top">
+                            <span className="inline-block bg-slate-50 text-slate-700 border border-slate-200/80 text-xs px-2.5 py-1 rounded-lg">
+                              {item.participants || "---"}
+                            </span>
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top text-gray-700">
+                            {item.location || "---"}
+                          </td>
+
+                          <td className="py-3.5 px-4 align-top text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {/* Nút Phê duyệt nhanh */}
+                              {canApproveWork && item.status === 'pending' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const { doc, updateDoc } = await import('firebase/firestore');
+                                    await updateDoc(doc(db, "work_schedules", item.id), {
+                                      status: 'approved',
+                                      approvedBy: user?.email,
+                                      approvedAt: moment().toISOString()
+                                    });
+                                    showToast("✅ Đã phê duyệt lịch!", "success");
+                                  }}
+                                  title="Phê duyệt lịch"
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                                >
+                                  Duyệt
+                                </button>
+                              )}
+
+                              {/* Nút Sửa (Admin/Chánh VP hoặc Thư ký khi còn pending) */}
+                              {(canApproveWork || (item.createdBy === user?.email && item.status === 'pending')) && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModal(item)}
+                                  title="Sửa lịch"
+                                  className="p-1.5 rounded-lg border border-gray-200 hover:bg-gray-100 text-gray-600 text-xs"
+                                >
+                                  ✏️
+                                </button>
+                              )}
+
+                              {/* Nút Xóa */}
+                              {(canApproveWork || (item.createdBy === user?.email && item.status === 'pending')) && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (confirm("⚠️ Xác nhận xóa lịch công tác này?")) {
+                                      const { doc, deleteDoc } = await import('firebase/firestore');
+                                      await deleteDoc(doc(db, "work_schedules", item.id));
+                                      showToast("Đã xóa lịch!", "success");
+                                    }
+                                  }}
+                                  title="Xóa lịch"
+                                  className="p-1.5 rounded-lg border border-red-200 hover:bg-red-50 text-red-600 text-xs"
+                                >
+                                  🗑️
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  );
+                })}
+
+                {groupedByDate.length === 0 && (
+                  <tr>
+                    <td colSpan="6" className="py-14 text-center text-gray-400 font-medium">
+                      Không có lịch công tác nào từ {moment(exportStartDate).format("DD/MM/YYYY")} đến {moment(exportEndDate).format("DD/MM/YYYY")}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* CHẾ ĐỘ XEM LỊCH THÁNG DẠNG Ô LƯỚI */
+        (() => {
+          const monthStart = moment(`${workCalendarMonth}-01`, "YYYY-MM-DD").startOf('month');
+          const gridStart = monthStart.clone().startOf('isoWeek');
+          const gridEnd = monthStart.clone().endOf('month').endOf('isoWeek');
+          const calendarDays = [];
+          const cursor = gridStart.clone();
+          while (cursor.isSameOrBefore(gridEnd, 'day')) {
+            calendarDays.push(cursor.clone());
+            cursor.add(1, 'day');
+          }
+
+          const monthEventsByDate = workSchedules
+            .filter(i => workStatusFilter === "all" || i.status === workStatusFilter)
+            .reduce((acc, item) => {
+              if (!item.date) return acc;
+              if (!acc[item.date]) acc[item.date] = [];
+              acc[item.date].push(item);
+              return acc;
+            }, {});
+
+          return (
+            <div className="bg-white rounded-2xl border border-[#EFE9E4] shadow-xs overflow-hidden">
+              {/* Thanh điều hướng tháng */}
+              <div className="px-5 py-3.5 bg-[#FAF8F6] border-b border-[#EFE9E4] flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWorkCalendarMonth(moment(`${workCalendarMonth}-01`).subtract(1, 'month').format("YYYY-MM"))}
+                    className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold"
+                  >
+                    ◀
+                  </button>
+                  <h4 className="text-sm font-extrabold text-[#1F1A17] min-w-[140px] text-center uppercase">
+                    Tháng {monthStart.format("MM / YYYY")}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setWorkCalendarMonth(moment(`${workCalendarMonth}-01`).add(1, 'month').format("YYYY-MM"))}
+                    className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold"
+                  >
+                    ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkCalendarMonth(moment().format("YYYY-MM"))}
+                    className="ml-2 px-3 py-1.5 rounded-lg bg-[#FDF2F2] text-[#8B1A1A] border border-[#F3D1D1] text-xs font-bold"
+                  >
+                    Tháng này
+                  </button>
+                </div>
+                <div className="hidden sm:flex items-center gap-3 text-[11px] font-semibold text-gray-500">
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> Đã duyệt</span>
+                  <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" /> Chờ duyệt</span>
+                </div>
+              </div>
+
+              {/* Hàng tiêu đề Thứ 2 -> Chủ nhật */}
+              <div className="grid grid-cols-7 bg-[#FAF8F6] border-b border-[#EFE9E4] text-center text-[11px] font-extrabold text-[#6B5F57] uppercase">
+                {["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"].map(dayLabel => (
+                  <div key={dayLabel} className="py-2.5 border-r last:border-r-0 border-[#EFE9E4]">{dayLabel}</div>
+                ))}
+              </div>
+
+              {/* Lưới các ngày trong tháng */}
+              <div className="grid grid-cols-7">
+                {calendarDays.map(dayObj => {
+                  const dateStr = dayObj.format("YYYY-MM-DD");
+                  const isCurrentMonth = dayObj.month() === monthStart.month();
+                  const isToday = dateStr === moment().format("YYYY-MM-DD");
+                  const dayEvents = (monthEventsByDate[dateStr] || []).sort((a, b) => (a.time || "").localeCompare(b.time || ""));
+
+                  return (
+                    <div
+                      key={dateStr}
+                      className={`min-h-[118px] p-2 border-r border-b border-[#F1EAE5] flex flex-col gap-1 transition-colors ${isCurrentMonth ? "bg-white" : "bg-[#FAF8F6]/70 text-gray-400"}`}
+                    >
+                      <div className="flex items-center justify-between mb-0.5">
+                        <span className={`text-xs font-extrabold w-6 h-6 rounded-full flex items-center justify-center ${isToday ? "bg-[#8B1A1A] text-white" : (isCurrentMonth ? "text-gray-800" : "text-gray-400")}`}>
+                          {dayObj.date()}
+                        </span>
+                        {(canApproveWork || userRole === 'thuky') && isCurrentMonth && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingWorkId(null);
+                              setWorkForm({
+                                date: dateStr,
+                                time: "07:30",
+                                content: "",
+                                host: "",
+                                participants: "Toàn thể cơ quan",
+                                location: "Phòng họp"
+                              });
+                              setWorkModalOpen(true);
+                            }}
+                            title={`Thêm lịch ngày ${dayObj.format("DD/MM/YYYY")}`}
+                            className="text-[11px] text-gray-400 hover:text-[#8B1A1A] font-bold px-1 rounded hover:bg-[#FDF2F2]"
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Các sự kiện trong ô ngày */}
+                      <div className="space-y-1 overflow-y-auto max-h-[86px]">
+                        {dayEvents.map(ev => (
+                          <div
+                            key={ev.id}
+                            onClick={() => {
+                              if (canApproveWork || (ev.createdBy === user?.email && ev.status === 'pending')) {
+                                openEditModal(ev);
+                              }
+                            }}
+                            title={`${ev.time || ""} - ${ev.content}${ev.location ? ` (${ev.location})` : ""}`}
+                            className={`text-[10px] leading-tight px-1.5 py-1 rounded-md border cursor-pointer truncate ${
+                              ev.status === 'approved'
+                                ? "bg-emerald-50 border-emerald-200 text-emerald-900 hover:bg-emerald-100"
+                                : "bg-amber-50 border-amber-200 text-amber-900 hover:bg-amber-100"
+                            }`}
+                          >
+                            <span className="font-extrabold mr-1">{ev.time || ""}</span>
+                            <span>{ev.content}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()
+      )}
+    
+
+      {/* MODAL 1: THÊM / SỬA LỊCH CÔNG TÁC */}
+      {workModalOpen && (
+        <div className="fixed inset-0 z-[150] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden border border-gray-100">
+            <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-[#FAF8F6]">
+              <div>
+                <h3 className="text-lg font-extrabold text-gray-900">
+                  {editingWorkId ? "Cập nhật lịch công tác" : "Đăng ký lịch công tác mới"}
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  {canApproveWork ? "Lịch do lãnh đạo/quản trị tạo sẽ được duyệt ngay." : "Lịch sau khi gửi sẽ chuyển sang trạng thái chờ duyệt."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWorkModalOpen(false)}
+                className="w-8 h-8 rounded-lg hover:bg-gray-200/70 flex items-center justify-center text-gray-500 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-6 grid grid-cols-1 md:grid-cols-12 gap-4">
+              <div className="md:col-span-6">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Ngày công tác <span className="text-red-500">*</span></label>
+                <input type="date" value={workForm.date} onChange={e => setWorkForm({ ...workForm, date: e.target.value })} className={inputBase} />
+              </div>
+
+              <div className="md:col-span-6">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Giờ bắt đầu</label>
+                <input type="time" value={workForm.time} onChange={e => setWorkForm({ ...workForm, time: e.target.value })} className={inputBase} />
+              </div>
+
+              <div className="md:col-span-12">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Nội dung công việc <span className="text-red-500">*</span></label>
+                <textarea
+                  rows="3"
+                  placeholder="VD: Họp giao ban đầu tuần, đánh giá tiến độ giải quyết án..."
+                  value={workForm.content}
+                  onChange={e => setWorkForm({ ...workForm, content: e.target.value })}
+                  className={inputBase}
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Chủ trì</label>
+                <input type="text" placeholder="VD: Đ/c Nhung - Chánh án" value={workForm.host} onChange={e => setWorkForm({ ...workForm, host: e.target.value })} className={inputBase} />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Thành phần tham dự</label>
+                <input type="text" placeholder="VD: Toàn thể đơn vị" value={workForm.participants} onChange={e => setWorkForm({ ...workForm, participants: e.target.value })} className={inputBase} />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-bold text-gray-600 mb-1.5">Địa điểm</label>
+                <input type="text" placeholder="VD: Phòng họp trụ sở" value={workForm.location} onChange={e => setWorkForm({ ...workForm, location: e.target.value })} className={inputBase} />
+              </div>
+            </div>
+
+            <div className="px-6 py-4 bg-[#FAF8F6] border-t border-gray-100 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setWorkModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold"
+              >
+                Đóng
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!workForm.date || !workForm.content.trim()) {
+                    return showToast("Vui lòng nhập đầy đủ Ngày và Nội dung công việc!", "error");
+                  }
+                  try {
+                    const { collection, addDoc, doc, updateDoc } = await import('firebase/firestore');
+                    if (editingWorkId) {
+                      await updateDoc(doc(db, "work_schedules", editingWorkId), {
+                        ...workForm,
+                        updatedAt: moment().toISOString(),
+                        updatedBy: user?.email
+                      });
+                      showToast("✅ Đã cập nhật lịch công tác!", "success");
+                    } else {
+                      const isAutoApprove = canApproveWork;
+                      await addDoc(collection(db, "work_schedules"), {
+                        ...workForm,
+                        status: isAutoApprove ? 'approved' : 'pending',
+                        approvedBy: isAutoApprove ? user?.email : null,
+                        createdAt: moment().toISOString(),
+                        createdBy: user?.email
+                      });
+                      showToast(isAutoApprove ? "✅ Đã lưu lịch (Đã duyệt)!" : "⏳ Đã gửi đăng ký, chờ phê duyệt!", "success");
+                    }
+                    setWorkModalOpen(false);
+                    setEditingWorkId(null);
+                  } catch (e) {
+                    showToast("Lỗi lưu lịch: " + e.message, "error");
+                  }
+                }}
+                className="px-5 py-2 rounded-xl bg-[#8B1A1A] hover:bg-[#701313] text-white text-xs font-bold shadow-sm"
+              >
+                {editingWorkId ? "Lưu thay đổi" : (canApproveWork ? "Lưu & Duyệt ngay" : "Gửi đăng ký")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: XEM TRƯỚC & XUẤT LỊCH TUẦN GIỐNG HÌNH MẪU */}
+      {workPreviewOpen && (
+        <div className="fixed inset-0 z-[150] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+              <h3 className="text-lg font-extrabold text-gray-900">Lịch công tác tuần đã phê duyệt</h3>
+              <button
+                type="button"
+                onClick={() => setWorkPreviewOpen(false)}
+                className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center text-gray-500 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-[#FAF8F6] border-b border-gray-200 flex items-center gap-4">
+              <button type="button" onClick={() => shiftWeek(-1)} className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold">◀</button>
+              <div>
+                <div className="font-extrabold text-gray-900 text-sm">
+                  Từ {moment(exportStartDate).format("DD/MM/YYYY")} đến {moment(exportEndDate).format("DD/MM/YYYY")}
+                </div>
+                <div className="text-xs text-gray-500">{approvedPreviewList.length} sự kiện đã được phê duyệt</div>
+              </div>
+              <button type="button" onClick={() => shiftWeek(1)} className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold">▶</button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-3">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-gray-200 text-gray-600 font-bold">
+                    <th className="py-2.5 px-2 w-[5%] text-center">STT</th>
+                    <th className="py-2.5 px-2 w-[16%]">Ngày</th>
+                    <th className="py-2.5 px-2 w-[8%]">Giờ</th>
+                    <th className="py-2.5 px-2 w-[33%]">Nội dung công việc</th>
+                    <th className="py-2.5 px-2 w-[13%]">Chủ trì</th>
+                    <th className="py-2.5 px-2 w-[13%]">Thành phần</th>
+                    <th className="py-2.5 px-2 w-[12%]">Địa điểm</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {approvedPreviewList.map((item, idx) => {
+                    const thu = moment(item.date).format("dddd");
+                    const thuCap = thu ? thu.charAt(0).toUpperCase() + thu.slice(1) : "";
+                    return (
+                      <tr key={item.id}>
+                        <td className="py-3 px-2 text-center font-semibold text-gray-500">{idx + 1}</td>
+                        <td className="py-3 px-2 font-semibold text-gray-800">{thuCap}, {moment(item.date).format("DD/MM/YYYY")}</td>
+                        <td className="py-3 px-2 font-bold text-gray-900">{item.time}</td>
+                        <td className="py-3 px-2 text-gray-900 font-medium">{item.content}</td>
+                        <td className="py-3 px-2 text-gray-700">{item.host || "---"}</td>
+                        <td className="py-3 px-2 text-gray-700">{item.participants || "---"}</td>
+                        <td className="py-3 px-2 text-gray-700">{item.location || "---"}</td>
+                      </tr>
+                    );
+                  })}
+                  {approvedPreviewList.length === 0 && (
+                    <tr>
+                      <td colSpan="7" className="py-10 text-center text-gray-400">Chưa có lịch nào được duyệt trong tuần này</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* CHÂN MODAL: SAO CHÉP GỬI ZALO - ĐÓNG - IN / PDF - TẢI EXCEL */}
+            <div className="px-6 py-3.5 border-t border-gray-200 bg-[#FAF8F6] flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={handleCopyWorkZalo}
+                className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold flex items-center gap-1.5"
+              >
+                📋 Sao chép gửi Zalo
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWorkPreviewOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintWorkSchedule}
+                  className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-xs font-bold flex items-center gap-1.5"
+                >
+                  🖨️ In / PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportWorkSchedule}
+                  className="px-4 py-2 rounded-xl bg-[#8B1A1A] hover:bg-[#701313] text-white text-xs font-bold shadow-sm flex items-center gap-1.5"
+                >
+                  📊 Tải Excel
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
-  </div>
-)}
+  );
+})()}
 
 {activeTab === "dashboard" && (
   <div className="bg-white p-8 rounded-2xl shadow-xl border-t-8 border-blue-600 max-w-6xl mx-auto animate-fadeIn relative overflow-hidden">
@@ -6209,6 +7239,147 @@ const canApproveWork =
     </div>
   </div>
 )}
+{/* MODAL LỊCH XÉT XỬ THÁNG DÀNH CHO HỘI THẨM NHÂN DÂN */}
+{htndModalOpen && (() => {
+  const { trialCount, jurorCount, groupedList } = getHtndMonthlyData();
+  const monthText = moment(`${htndMonth}-01`).format("MM/YYYY");
+
+  return (
+    <div className="fixed inset-0 z-[150] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-6xl max-h-[88vh] flex flex-col overflow-hidden">
+        {/* Header Modal */}
+        <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+          <h3 className="text-lg font-extrabold text-gray-900">Lịch xét xử tháng dành cho Hội thẩm nhân dân</h3>
+          <button
+            type="button"
+            onClick={() => setHtndModalOpen(false)}
+            className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center text-gray-500 font-bold"
+          >
+            ✕
+          </button>
+        </div>
+
+        {/* Thanh chọn tháng & thống kê nhanh */}
+        <div className="px-6 py-3 bg-[#FAF8F6] border-b border-gray-200 flex items-center gap-4">
+          <button
+            type="button"
+            onClick={() => setHtndMonth(moment(`${htndMonth}-01`).subtract(1, 'month').format("YYYY-MM"))}
+            className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold"
+          >
+            ◀
+          </button>
+          <div>
+            <div className="font-extrabold text-gray-900 text-base">Tháng {monthText}</div>
+            <div className="text-xs text-gray-500">
+              {trialCount} phiên tòa có Hội thẩm • {jurorCount} Hội thẩm được phân công
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setHtndMonth(moment(`${htndMonth}-01`).add(1, 'month').format("YYYY-MM"))}
+            className="w-8 h-8 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold"
+          >
+            ▶
+          </button>
+        </div>
+
+        {/* Bảng chi tiết theo Hội thẩm */}
+        <div className="flex-1 overflow-y-auto px-6 py-3">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-gray-200 text-gray-600 font-bold">
+                <th className="py-2.5 px-2 w-[4%] text-center">STT</th>
+                <th className="py-2.5 px-2 w-[14%]">Hội thẩm nhân dân</th>
+                <th className="py-2.5 px-2 w-[7%] text-center">Số phiên</th>
+                <th className="py-2.5 px-2 w-[14%]">Ngày xét xử</th>
+                <th className="py-2.5 px-2 w-[6%]">Giờ</th>
+                <th className="py-2.5 px-2 w-[25%]">Vụ án</th>
+                <th className="py-2.5 px-2 w-[10%]">Chủ tọa</th>
+                <th className="py-2.5 px-2 w-[10%]">Phòng xử</th>
+                <th className="py-2.5 px-2 w-[10%]">Cùng tham gia</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {groupedList.map(g => (
+                <React.Fragment key={g.jurorName}>
+                  {g.sessions.map((s, idx) => (
+                    <tr key={s.id} className="hover:bg-[#FCF9F7]">
+                      {idx === 0 && (
+                        <>
+                          <td rowSpan={g.sessions.length} className="py-3 px-2 text-center align-top font-semibold text-gray-500">
+                            {g.stt}
+                          </td>
+                          <td rowSpan={g.sessions.length} className="py-3 px-2 align-top font-bold text-gray-900">
+                            {g.jurorName}
+                          </td>
+                          <td rowSpan={g.sessions.length} className="py-3 px-2 text-center align-top font-bold text-gray-800">
+                            {g.sessionCount}
+                          </td>
+                        </>
+                      )}
+                      <td className="py-3 px-2 align-top text-gray-800">{s.dateLabel}</td>
+                      <td className="py-3 px-2 align-top font-semibold text-gray-900">{s.timeLabel}</td>
+                      <td className="py-3 px-2 align-top">
+                        <div className="font-medium text-gray-900">{s.caseName}</div>
+                        {s.caseNumber && <div className="text-[11px] text-gray-500 mt-0.5">Số thụ lý: {s.caseNumber}</div>}
+                      </td>
+                      <td className="py-3 px-2 align-top text-gray-700">{s.judge}</td>
+                      <td className="py-3 px-2 align-top text-gray-700">{s.room}</td>
+                      <td className="py-3 px-2 align-top text-gray-600">{s.coJurors}</td>
+                    </tr>
+                  ))}
+                </React.Fragment>
+              ))}
+
+              {groupedList.length === 0 && (
+                <tr>
+                  <td colSpan="9" className="py-12 text-center text-gray-400">
+                    Chưa có lịch phân công Hội thẩm nhân dân trong tháng {monthText}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Chân Modal: Sao chép gửi Zalo - Đóng - In/PDF - Tải Excel */}
+        <div className="px-6 py-3.5 border-t border-gray-200 bg-[#FAF8F6] flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={handleCopyHtndZalo}
+            className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold flex items-center gap-1.5"
+          >
+            📋 Sao chép gửi Zalo
+          </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setHtndModalOpen(false)}
+              className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 text-xs font-bold"
+            >
+              Đóng
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintHtndSchedule}
+              className="px-4 py-2 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 text-xs font-bold flex items-center gap-1.5"
+            >
+              🖨️ In / PDF
+            </button>
+            <button
+              type="button"
+              onClick={handleExportHtndExcel}
+              className="px-4 py-2 rounded-xl bg-[#8B1A1A] hover:bg-[#701313] text-white text-xs font-bold shadow-sm flex items-center gap-1.5"
+            >
+              📊 Tải Excel
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+})()}
       {toast.show && (
         <div className={`fixed bottom-6 right-6 z-[200] px-8 py-4 shadow-2xl font-black text-white rounded-xl ${toast.type === 'error' ? 'bg-red-600' : 'bg-blue-950'}`}>
           {toast.message}
