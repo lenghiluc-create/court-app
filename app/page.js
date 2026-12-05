@@ -3487,79 +3487,95 @@ const canApproveWork =
 
   return (
     <div className="min-h-screen bg-gray-100 flex font-sans antialiased tracking-tight relative">
-      {/* 👇 XÓA dòng <div className="absolute inset-0 bg-black/30 z-0"></div> VÀ DÁN ĐOẠN NÀY VÀO ĐÂY 👇 */}
-      <div className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden bg-gradient-to-br from-slate-50 via-[#f3f6fb] to-[#eef2f8]">
-        {/* 1. Lưới tọa độ công nghệ siêu mảnh */}
+      {/* ========================================================= */}
+      {/* 🌐 NỀN CHÌM CÔNG NGHỆ CHUYỂN ĐỔI SỐ (BẢN XUYÊN KÍNH MỜ) */}
+      {/* ========================================================= */}
+      <div className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden bg-gradient-to-br from-[#eef3fa] via-[#f4f7fc] to-[#e6eef8]">
+        {/* 1. Lưới tọa độ công nghệ */}
         <div
-          className="absolute inset-0 opacity-[0.5]"
+          className="absolute inset-0 opacity-[0.65]"
           style={{
             backgroundImage: `
-              linear-gradient(to right, rgba(30, 58, 138, 0.05) 1px, transparent 1px),
-              linear-gradient(to bottom, rgba(30, 58, 138, 0.05) 1px, transparent 1px)
+              linear-gradient(to right, rgba(30, 58, 138, 0.065) 1px, transparent 1px),
+              linear-gradient(to bottom, rgba(30, 58, 138, 0.065) 1px, transparent 1px)
             `,
-            backgroundSize: "36px 36px",
+            backgroundSize: "34px 34px",
           }}
         />
 
-        {/* 2. Ma trận điểm giao (Tech Dots) */}
+        {/* 2. Ma trận chấm số */}
         <div
-          className="absolute inset-0 opacity-[0.4]"
+          className="absolute inset-0 opacity-[0.45]"
           style={{
-            backgroundImage: "radial-gradient(rgba(30, 64, 175, 0.16) 1px, transparent 1px)",
-            backgroundSize: "18px 18px",
+            backgroundImage: "radial-gradient(rgba(30, 64, 175, 0.2) 1px, transparent 1px)",
+            backgroundSize: "17px 17px",
           }}
         />
 
-        {/* 3. Quầng sáng công nghệ mờ ở 2 góc */}
-        <div className="absolute -top-28 -right-24 w-[460px] h-[460px] rounded-full bg-blue-500/[0.08] blur-3xl" />
-        <div className="absolute -bottom-32 left-1/4 w-[420px] h-[420px] rounded-full bg-red-600/[0.05] blur-3xl" />
+        {/* 3. Quầng sáng công nghệ mờ */}
+        <div className="absolute top-16 -right-20 w-[520px] h-[520px] rounded-full bg-blue-500/[0.11] blur-3xl" />
+        <div className="absolute -bottom-24 left-1/3 w-[480px] h-[480px] rounded-full bg-indigo-500/[0.08] blur-3xl" />
+        <div className="absolute bottom-10 right-1/4 w-[360px] h-[360px] rounded-full bg-red-500/[0.05] blur-3xl" />
 
-        {/* 4. Họa tiết mạch điện tử & vòng tròn radar (Góc trên phải) */}
+        {/* 4. Cụm Radar & Mạch PCB (Đặt dưới Header đỏ ở top-20 để không bị che) */}
         <svg
-          className="absolute top-0 right-0 w-[620px] h-[620px] text-blue-900 opacity-[0.12]"
+          className="absolute top-20 right-0 w-[640px] h-[640px] text-blue-900 opacity-[0.18]"
           viewBox="0 0 600 600"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
         >
-          <circle cx="480" cy="120" r="210" stroke="currentColor" strokeWidth="1" strokeDasharray="6 8" />
-          <circle cx="480" cy="120" r="150" stroke="currentColor" strokeWidth="1.2" />
-          <circle cx="480" cy="120" r="88" stroke="currentColor" strokeWidth="1" strokeDasharray="3 5" />
+          <circle cx="470" cy="140" r="220" stroke="currentColor" strokeWidth="1.2" strokeDasharray="6 8" />
+          <circle cx="470" cy="140" r="155" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="470" cy="140" r="90" stroke="currentColor" strokeWidth="1.2" strokeDasharray="3 5" />
 
-          <path d="M600 90 H490 L440 140 H320 L280 180 H180" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          <path d="M600 170 H510 L460 220 H360 L325 255" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          <path d="M600 260 H480 L430 310 H350" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          <path d="M480 0 V70 L440 110" stroke="currentColor" strokeWidth="1.2" />
-          <path d="M390 0 V95 L350 135 H250" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M600 95 H485 L435 145 H310 L270 185 H150" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M600 185 H505 L455 235 H350 L315 270 H210" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M600 280 H470 L420 330 H320" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M470 0 V75 L430 115" stroke="currentColor" strokeWidth="1.4" />
 
-          <circle cx="180" cy="180" r="4.5" fill="currentColor" />
-          <circle cx="325" cy="255" r="4" fill="currentColor" />
-          <circle cx="350" cy="310" r="4.5" fill="currentColor" />
-          <circle cx="250" cy="135" r="3.5" fill="currentColor" />
-          <circle cx="440" cy="140" r="3.5" stroke="currentColor" strokeWidth="1.5" fill="#fff" />
-          <circle cx="460" cy="220" r="3.5" stroke="currentColor" strokeWidth="1.5" fill="#fff" />
-
-          <polygon points="480,75 519,97 519,142 480,165 441,142 441,97" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="150" cy="185" r="5" fill="currentColor" />
+          <circle cx="210" cy="270" r="4.5" fill="currentColor" />
+          <circle cx="320" cy="330" r="4.5" fill="currentColor" />
+          <circle cx="435" cy="145" r="4" stroke="currentColor" strokeWidth="1.8" fill="#fff" />
+          <circle cx="455" cy="235" r="4" stroke="currentColor" strokeWidth="1.8" fill="#fff" />
+          <polygon points="470,92 512,116 512,164 470,188 428,164 428,116" stroke="currentColor" strokeWidth="1.5" />
         </svg>
 
-        {/* 5. Họa tiết mạch dữ liệu chìm (Góc dưới trái - xuyên qua Sidebar kính mờ) */}
+        {/* 5. Mạng lưới kết nối số ở CHÍNH GIỮA (Xuyên mờ qua các ô lớn) */}
         <svg
-          className="absolute bottom-0 left-0 w-[560px] h-[520px] text-slate-800 opacity-[0.11]"
-          viewBox="0 0 560 520"
+          className="absolute top-1/2 left-[55%] -translate-x-1/2 -translate-y-1/2 w-[920px] h-[560px] text-blue-800 opacity-[0.13]"
+          viewBox="0 0 920 560"
           fill="none"
           xmlns="http://www.w3.org/2000/svg"
         >
-          <path d="M0 440 H140 L195 385 H320 L365 340 H450" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          <path d="M0 370 H110 L160 320 H250 L290 280" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          <path d="M0 490 H210 L255 445 H380" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-          <path d="M90 520 V420 L135 375" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M80 280 L230 150 L430 210 L620 120 L820 240 L670 390 L460 350 L250 430 Z" stroke="currentColor" strokeWidth="1.4" />
+          <path d="M230 150 L250 430 M430 210 L460 350 M620 120 L670 390 M230 150 L460 350 M430 210 L670 390" stroke="currentColor" strokeWidth="1" strokeDasharray="5 6" />
+          <circle cx="80" cy="280" r="5" fill="currentColor" />
+          <circle cx="230" cy="150" r="6" fill="currentColor" />
+          <circle cx="430" cy="210" r="7" stroke="currentColor" strokeWidth="2" fill="#fff" />
+          <circle cx="620" cy="120" r="5.5" fill="currentColor" />
+          <circle cx="820" cy="240" r="5" fill="currentColor" />
+          <circle cx="670" cy="390" r="6" stroke="currentColor" strokeWidth="2" fill="#fff" />
+          <circle cx="460" cy="350" r="5.5" fill="currentColor" />
+          <circle cx="250" cy="430" r="5" fill="currentColor" />
+          <polygon points="430,165 469,187 469,232 430,255 391,232 391,187" stroke="currentColor" strokeWidth="1.2" />
+        </svg>
 
-          <circle cx="450" cy="340" r="4.5" fill="currentColor" />
-          <circle cx="290" cy="280" r="4" fill="currentColor" />
-          <circle cx="380" cy="445" r="4" fill="currentColor" />
-          <circle cx="195" cy="385" r="3.5" stroke="currentColor" strokeWidth="1.5" fill="#fff" />
-
-          <polygon points="120,250 155,270 155,310 120,330 85,310 85,270" stroke="currentColor" strokeWidth="1.2" />
-          <polygon points="180,215 208,231 208,263 180,279 152,263 152,231" stroke="currentColor" strokeWidth="1" strokeDasharray="4 4" />
+        {/* 6. Cụm mạch PCB góc dưới trái (Dịch ra left-48 để không bị Sidebar che kín) */}
+        <svg
+          className="absolute bottom-0 left-48 w-[580px] h-[460px] text-slate-800 opacity-[0.15]"
+          viewBox="0 0 580 460"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path d="M0 390 H150 L205 335 H340 L390 285 H490" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M0 320 H115 L165 270 H265 L305 230" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M0 440 H230 L275 395 H410" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <circle cx="490" cy="285" r="5" fill="currentColor" />
+          <circle cx="305" cy="230" r="4.5" fill="currentColor" />
+          <circle cx="410" cy="395" r="4.5" fill="currentColor" />
+          <circle cx="205" cy="335" r="4" stroke="currentColor" strokeWidth="1.8" fill="#fff" />
+          <polygon points="130,200 168,222 168,266 130,288 92,266 92,222" stroke="currentColor" strokeWidth="1.4" />
         </svg>
       </div>
       <datalist id="judges-list">{judgesList.map((name, i) => <option key={i} value={name} />)}</datalist>
@@ -3576,28 +3592,49 @@ const canApproveWork =
         .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
         @import url('https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@100;300;400;700&display=swap');
 
-  body {
-    font-family: 'Be Vietnam Pro', sans-serif !important;
-  }
+        body {
+          font-family: 'Be Vietnam Pro', sans-serif !important;
+        }
 
-  .font-thin-strong {
-    font-weight: 100;
-    text-transform: uppercase;
-    letter-spacing: 0.2em; 
-    color: #1e293b;
-  }
+        .font-thin-strong {
+          font-weight: 100;
+          text-transform: uppercase;
+          letter-spacing: 0.2em; 
+          color: #1e293b;
+        }
 
-  .btn-delete-thin {
-    transition: all 0.3s ease;
-    border: 1px solid transparent;
-    color: #94a3b8;
-  }
+        .btn-delete-thin {
+          transition: all 0.3s ease;
+          border: 1px solid transparent;
+          color: #94a3b8;
+        }
 
-  .btn-delete-thin:hover {
-    color: #ef4444;
-    background: #fef2f2;
-    border-radius: 99px;
-  }
+        .btn-delete-thin:hover {
+          color: #ef4444;
+          background: #fef2f2;
+          border-radius: 99px;
+        }
+
+        /* ✨ HIỆU ỨNG KÍNH MỜ XUYÊN NỀN CÔNG NGHỆ */
+        main .bg-white.rounded-2xl,
+        main .bg-white.rounded-3xl,
+        main .bg-white.rounded-xl {
+          background-color: rgba(255, 255, 255, 0.72) !important;
+          backdrop-filter: blur(6px) !important;
+          -webkit-backdrop-filter: blur(6px) !important;
+        }
+
+        main [class*="bg-[#FAF8F6]"] {
+          background-color: rgba(250, 248, 246, 0.58) !important;
+          backdrop-filter: blur(4px) !important;
+          -webkit-backdrop-filter: blur(4px) !important;
+        }
+
+        /* Giữ nguyên nền trắng đặc cho các cửa sổ Modal bật lên */
+        main .fixed .bg-white,
+        .fixed .bg-white {
+          background-color: #ffffff !important;
+        }
       `}} />
 
       <aside
