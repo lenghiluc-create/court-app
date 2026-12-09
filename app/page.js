@@ -1385,48 +1385,53 @@ useEffect(() => {
     } catch (error) { showToast("Lỗi: " + error.message, "error"); }
   };
 const handleSendMessage = async () => {
-    if (!inputMessage.trim() || isChatLoading) return;
+    const question = inputMessage.trim();
+    if (!question || isChatLoading) return;
 
-    const userText = inputMessage.trim();
-    // 1. Cập nhật tin nhắn của người dùng vào giao diện
-    const newMessages = [...chatMessages, { sender: 'user', text: userText }];
-    setChatMessages(newMessages);
+    setChatMessages((prev) => [...prev, { sender: "user", text: question }]);
     setInputMessage("");
     setIsChatLoading(true);
 
     try {
-      // 2. Lấy dữ liệu lịch gọn nhẹ gửi kèm lên AI (chỉ gửi thông tin cần thiết)
-      const sanitizedSchedule = schedule.map(item => ({
-        soThuLy: item.soThuLy || "Chưa có",
-        caseName: item.caseName || "",
-        plaintiff: item.plaintiff || "",
-        defendant: item.defendant || "",
-        datetime: item.datetime ? moment(item.datetime).format("HH:mm DD/MM/YYYY") : "Chưa lên lịch",
-        room: item.room || "",
-        judge: item.judge || "",
-        status: item.status || ""
-      }));
+      // Lọc gọn tối đa 80 vụ liên quan nhất (ưu tiên khớp từ khóa hoặc án chưa xử xong) để AI trả lời nhanh & chuẩn
+      const kw = question.toLowerCase();
+      const matched = schedule.filter((item) =>
+        [item.caseName, item.caseNumber, item.plaintiff, item.defendant, item.judge, item.clerk, item.room]
+          .filter(Boolean)
+          .some((field) => String(field).toLowerCase().includes(kw))
+      );
 
-      // 3. Gọi Route API Next.js vừa tạo
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          prompt: userText,
-          scheduleData: sanitizedSchedule
+      const sourceList = (matched.length > 0 ? matched : schedule.filter((i) => i.status !== "completed")).slice(0, 80);
+
+      const casesData = sourceList
+        .map((item, idx) => {
+          const timeStr =
+            item.datetime && moment(item.datetime).isValid()
+              ? moment(item.datetime).format("HH:mm DD/MM/YYYY")
+              : "Chưa xếp lịch";
+          return `${idx + 1}. [${item.caseType || "Án"}] ${item.caseName || "---"} | Số TL: ${item.caseNumber || "---"} | Thời gian: ${timeStr} | Phòng: ${item.room || "---"} | NĐ/Bị hại: ${item.plaintiff || "---"} | BĐ/Bị cáo: ${item.defendant || "---"} | TP: ${item.judge || "---"} | TK: ${item.clerk || "---"} | Trạng thái: ${item.status || "---"}`;
         })
+        .join("\n");
+
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: question, casesData }),
       });
 
       const data = await res.json();
 
-      if (data.reply) {
-        setChatMessages([...newMessages, { sender: 'bot', text: data.reply }]);
-      } else {
-        setChatMessages([...newMessages, { sender: 'bot', text: 'Xin lỗi, tôi gặp sự cố khi tra cứu dữ liệu.' }]);
+      if (!res.ok) {
+        throw new Error(data?.error || `Lỗi máy chủ (${res.status})`);
       }
+
+      setChatMessages((prev) => [...prev, { sender: "bot", text: data.reply }]);
     } catch (error) {
-      console.error(error);
-      setChatMessages([...newMessages, { sender: 'bot', text: 'Không thể kết nối đến máy chủ AI. Vui lòng thử lại sau.' }]);
+      console.error("Chat AI Error:", error);
+      setChatMessages((prev) => [
+        ...prev,
+        { sender: "bot", text: `⚠️ Không thể kết nối trợ lý AI: ${error.message}` },
+      ]);
     } finally {
       setIsChatLoading(false);
     }
