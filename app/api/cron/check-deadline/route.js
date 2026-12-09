@@ -1,66 +1,67 @@
-import { NextResponse } from 'next/server';
-import { initializeApp, getApps, cert } from 'firebase-admin/app';
-import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import { NextResponse } from "next/server";
 
-export const dynamic = 'force-dynamic';
-
-export async function GET(request) {
-  // 1. Bảo mật API
-  const authHeader = request.headers.get('authorization');
-  if (authHeader !== `Bearer ${process.env.CRON_SECRET}`) {
-    return new Response('Từ chối truy cập', { status: 401 });
-  }
-
-  // 2. KHỞI TẠO FIREBASE BÊN TRONG HÀM
-  // Đưa vào đây để Next.js không tự động chạy lúc npm run build
-  if (!getApps().length && process.env.FIREBASE_PROJECT_ID) {
-    initializeApp({
-      credential: cert({
-        projectId: process.env.FIREBASE_PROJECT_ID,
-        clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-        privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      }),
-    });
-  }
-
-  // 3. Khai báo db NGAY TRONG HÀM sau khi đã khởi tạo xong
-  const db = getFirestore();
-
+export async function POST(req) {
   try {
-    const now = new Date();
-    const snapshot = await db.collection('schedule')
-      .where('status', 'not-in', ['dinh_chi', 'completed'])
-      .get();
-
-    const batch = db.batch();
-    let notificationCount = 0;
-
-    snapshot.forEach((doc) => {
-      const data = doc.data();
-      const deadline = data.deadlineDate?.toDate();
-
-      if (deadline && now > deadline) {
-        const notifRef = db.collection('notifications').doc();
-        batch.set(notifRef, {
-          clerkEmail: data.clerkEmail,
-          title: '⚠️ Cảnh báo trễ hạn',
-          message: `Hồ sơ ${data.caseId} đã quá hạn cập nhật. Vui lòng kiểm tra ngay!`,
-          caseId: data.caseId,
-          type: 'overdue',
-          isRead: false,
-          createdAt: FieldValue.serverTimestamp(),
-        });
-        notificationCount++;
-      }
-    });
-
-    if (notificationCount > 0) {
-      await batch.commit();
+    const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "Chưa cấu hình GEMINI_API_KEY trên Vercel." },
+        { status: 500 }
+      );
     }
 
-    return NextResponse.json({ success: true, count: notificationCount });
-  } catch (error) {
-    console.error('Lỗi quét deadline:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    const body = await req.json();
+    const message = (body?.message || "").trim();
+    const casesData = body?.casesData || "";
+
+    if (!message) {
+      return NextResponse.json({ error: "Câu hỏi trống." }, { status: 400 });
+    }
+
+    const systemPrompt = `Bạn là Chuyên viên AI hỗ trợ tra cứu lịch xét xử trực tuyến của Tòa án nhân dân khu vực 9 - Cần Thơ.
+Quy tắc:
+- Trả lời ngắn gọn, lịch sự, chính xác, chỉ dựa vào dữ liệu được cung cấp bên dưới. Tuyệt đối không tự bịa vụ án, ngày giờ hay thẩm phán.
+- Khi tìm thấy vụ án khớp tên đương sự, số thụ lý hoặc tên vụ án, nêu rõ: Tên vụ án, Số thụ lý, Thời gian xét xử, Phòng xử, Thẩm phán, Thư ký và Trạng thái.
+
+DỮ LIỆU LỊCH XÉT XỬ:
+${casesData || "Hiện chưa có dữ liệu vụ án."}`;
+
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: `${systemPrompt}\n\nCâu hỏi: ${message}` }],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.2,
+            maxOutputTokens: 1024,
+          },
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      const detail = data?.error?.message || `Google API lỗi (${response.status})`;
+      return NextResponse.json({ error: detail }, { status: 500 });
+    }
+
+    const reply =
+      data?.candidates?.[0]?.content?.parts?.[0]?.text ||
+      "Xin lỗi, tôi chưa tổng hợp được câu trả lời.";
+
+    return NextResponse.json({ reply });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err.message || "Lỗi xử lý tại /api/chat" },
+      { status: 500 }
+    );
   }
 }
