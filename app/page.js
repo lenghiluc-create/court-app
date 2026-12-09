@@ -271,7 +271,7 @@ export default function PremiumCourtApp() {
   const tvScrollRef = useRef(null);
   
   const initialForm = {
-    datetime: "", room: "Trụ sở", caseType: "Hình sự", duration: 120, trialCount: "Lần 1", caseName: "", 
+    datetime: "", room: "Phòng xét xử 1", caseType: "Hình sự", duration: 120, trialCount: "Lần 1", caseName: "", 
     plaintiff: "", defendant: "", judge: "", clerk: "", juror1: "", juror2: "", 
     prosecutor: "", status: "pending"
   };
@@ -1202,7 +1202,7 @@ useEffect(() => {
         trialCount: selectedCase.trialCount || "Lần 1",
         
         // ⚡ DÁN ĐÈ DÒNG NÀY ĐỂ ÉP VỀ TRỤ SỞ NẾU CHƯA PHÂN PHÒNG ⚡
-        room: (!selectedCase.room || selectedCase.room === "Chưa phân phòng") ? "Trụ sở" : selectedCase.room,
+        room: (!selectedCase.room || selectedCase.room === "Chưa phân phòng") ? "Phòng xét xử 1" : selectedCase.room,
       });
       
       setEditingId(selectedCase.id);
@@ -4303,10 +4303,12 @@ const canApproveWork =
       className={inputBase}
     >
       <option value="Trụ sở">🏢 TRỤ SỞ</option>
+      <option value="Phòng xét xử 1">🏢 Phòng xét xử 1</option>
+      <option value="Phòng xét xử 2">🏢 Phòng xét xử 2</option>
+      <option value="Phòng xét xử 3">🏢 Phòng xét xử 3</option>
       <option value="Chi nhánh">🏢 CHI NHÁNH</option>
       <option value="Trực tuyến">💻 TRỰC TUYẾN (Mặc định 1 buổi)</option>
       <option value="Lưu động">🚚 LƯU ĐỘNG</option>
-      <option value="Dự phòng">⚠️ DỰ PHÒNG (Mặc định 30p)</option>
     </select>
   </div>
 </div>
@@ -5537,7 +5539,7 @@ const canApproveWork =
 
               <div className="md:col-span-4">
                 <label className="block text-xs font-bold text-gray-600 mb-1.5">Địa điểm</label>
-                <input type="text" placeholder="VD: Phòng họp trụ sở" value={workForm.location} onChange={e => setWorkForm({ ...workForm, location: e.target.value })} className={inputBase} />
+                <input type="text" placeholder="VD: Hội trường 1" value={workForm.location} onChange={e => setWorkForm({ ...workForm, location: e.target.value })} className={inputBase} />
               </div>
             </div>
 
