@@ -4925,11 +4925,10 @@ const canApproveWork =
       }} 
       className={inputBase}
     >
-      <option value="Trụ sở">🏢 TRỤ SỞ</option>
       <option value="Phòng xét xử 1">🏢 Phòng xét xử 1</option>
       <option value="Phòng xét xử 2">🏢 Phòng xét xử 2</option>
       <option value="Phòng xét xử 3">🏢 Phòng xét xử 3</option>
-      <option value="Chi nhánh">🏢 CHI NHÁNH</option>
+      <option value="Cơ sở cai nghiện">🏢 Cơ sở cai nghiện</option>
       <option value="Trực tuyến">💻 TRỰC TUYẾN (Mặc định 1 buổi)</option>
       <option value="Lưu động">🚚 LƯU ĐỘNG</option>
     </select>
