@@ -13,7 +13,7 @@ import NotificationBell from '../components/NotificationBell';
 // Firebase Imports
 import { db, auth } from './firebase'; 
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, setPersistence, browserSessionPersistence, updatePassword } from 'firebase/auth';
-import { collection, addDoc, getDocs, deleteDoc, doc, updateDoc, query, orderBy, where, onSnapshot, deleteField } from 'firebase/firestore';
+import { collection, addDoc, getDocs, deleteDoc, doc, updateDoc, setDoc, query, orderBy, where, onSnapshot, deleteField } from 'firebase/firestore';
 
 const DANH_MUC_QUAN_HE = {
   "Dân sự": [
@@ -123,6 +123,132 @@ export default function PremiumCourtApp() {
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState('viewer'); 
   const [userRoles, setUserRoles] = useState([]);
+  // Quyền Admin (duy nhất được duyệt, khóa & mở khóa lịch xét xử)
+  const isAdmin = userRoles.includes("admin");
+
+  // =========================================================
+  // 🔒 KIỂM DUYỆT & KHÓA LỊCH XÉT XỬ (CHỈ ADMIN ĐƯỢC DUYỆT)
+  // =========================================================
+  const [trialApprovalFilter, setTrialApprovalFilter] = useState("all"); // "all" | "pending" | "approved" | "rejected"
+  const [isTrialRegLocked, setIsTrialRegLocked] = useState(false);
+
+  // Lắng nghe trạng thái Khóa sổ đăng ký lịch xét xử toàn đơn vị
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, "system_settings", "trial_schedule_lock"), (snap) => {
+      if (snap.exists()) {
+        setIsTrialRegLocked(Boolean(snap.data().isLocked));
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Bật / Tắt khóa sổ đăng ký lịch xét xử (Chỉ Admin)
+  const handleToggleTrialRegLock = async () => {
+    if (!isAdmin) return showToast("⛔ Chỉ Admin mới có quyền khóa/mở sổ đăng ký!", "error");
+    const nextState = !isTrialRegLocked;
+    try {
+      await setDoc(
+        doc(db, "system_settings", "trial_schedule_lock"),
+        {
+          isLocked: nextState,
+          updatedBy: userFullName || user?.email || "Admin",
+          updatedAt: moment().toISOString(),
+        },
+        { merge: true }
+      );
+      showToast(
+        nextState
+          ? "🔒 Đã KHÓA SỔ đăng ký lịch xét xử! Thư ký không thể tự thêm mới."
+          : "🔓 Đã MỞ SỔ cho phép đăng ký lịch xét xử.",
+        "success"
+      );
+    } catch (err) {
+      showToast("Lỗi cập nhật khóa sổ: " + err.message, "error");
+    }
+  };
+
+  // 1. Admin Duyệt & Khóa cứng từng vụ án
+  const handleApproveTrial = async (item) => {
+    if (!isAdmin) return showToast("⛔ Chỉ Admin mới có quyền duyệt lịch xét xử!", "error");
+    try {
+      await updateDoc(doc(db, "schedule", item.id), {
+        approvalStatus: "approved",
+        isLocked: true,
+        rejectReason: "",
+        approvedBy: userFullName || user?.email || "Admin",
+        approvedAt: moment().toISOString(),
+      });
+      showToast(`✅ Đã duyệt & khóa lịch: ${item.caseName}`, "success");
+      ghiNhatKy("Duyệt lịch xét xử", `Admin duyệt & khóa vụ: ${item.caseName}`);
+    } catch (err) {
+      showToast("Lỗi khi duyệt lịch: " + err.message, "error");
+    }
+  };
+
+  // 2. Admin Duyệt & Khóa hàng loạt các vụ đang chờ duyệt
+  const handleApproveAllPendingTrials = async (pendingList) => {
+    if (!isAdmin || pendingList.length === 0) return;
+    if (!window.confirm(`Xác nhận DUYỆT & KHÓA toàn bộ ${pendingList.length} lịch xét xử đang chờ?`)) return;
+
+    try {
+      await Promise.all(
+        pendingList.map((item) =>
+          updateDoc(doc(db, "schedule", item.id), {
+            approvalStatus: "approved",
+            isLocked: true,
+            rejectReason: "",
+            approvedBy: userFullName || user?.email || "Admin",
+            approvedAt: moment().toISOString(),
+          })
+        )
+      );
+      showToast(`✅ Đã duyệt & khóa ${pendingList.length} lịch xét xử!`, "success");
+      ghiNhatKy("Duyệt hàng loạt", `Admin duyệt & khóa ${pendingList.length} lịch xét xử`);
+    } catch (err) {
+      showToast("Lỗi duyệt hàng loạt: " + err.message, "error");
+    }
+  };
+
+  // 3. Admin Trả lại / Không duyệt để Thư ký sửa lại
+  const handleRejectTrial = async (item) => {
+    if (!isAdmin) return showToast("⛔ Chỉ Admin mới có quyền trả lại lịch!", "error");
+    const reason = window.prompt(
+      `Nhập lý do không duyệt / yêu cầu sửa lại cho vụ "${item.caseName || ""}":`,
+      item.rejectReason || "Sai khung giờ xét xử, đề nghị Thư ký kiểm tra và đăng ký lại."
+    );
+    if (reason === null) return;
+
+    try {
+      await updateDoc(doc(db, "schedule", item.id), {
+        approvalStatus: "rejected",
+        isLocked: false,
+        rejectReason: reason.trim() || "Chưa đảm bảo điều kiện xét duyệt",
+        reviewedBy: userFullName || user?.email || "Admin",
+        reviewedAt: moment().toISOString(),
+      });
+      showToast("Đã trả lại lịch để Thư ký chỉnh sửa!", "success");
+      ghiNhatKy("Trả lại lịch xét xử", `Admin trả lại vụ "${item.caseName}". Lý do: ${reason}`);
+    } catch (err) {
+      showToast("Lỗi cập nhật trạng thái: " + err.message, "error");
+    }
+  };
+
+  // 4. Admin Mở khóa lại lịch đã duyệt (khi cần điều chỉnh)
+  const handleUnlockTrial = async (item) => {
+    if (!isAdmin) return showToast("⛔ Chỉ Admin mới có quyền mở khóa lịch!", "error");
+    try {
+      await updateDoc(doc(db, "schedule", item.id), {
+        approvalStatus: "pending",
+        isLocked: false,
+        unlockedBy: userFullName || user?.email || "Admin",
+        unlockedAt: moment().toISOString(),
+      });
+      showToast("🔓 Đã mở khóa lịch để chỉnh sửa!", "success");
+      ghiNhatKy("Mở khóa lịch", `Admin mở khóa vụ: ${item.caseName}`);
+    } catch (err) {
+      showToast("Lỗi mở khóa: " + err.message, "error");
+    }
+  };
   const [toast, setToast] = useState({ show: false, message: "", type: "success" });
   const [canhBaoTrungLap, setCanhBaoTrungLap] = useState([]);
   const [workSchedules, setWorkSchedules] = useState([]);
@@ -187,6 +313,419 @@ export default function PremiumCourtApp() {
   const [loginPass, setLoginPass] = useState("");
   const [loginError, setLoginError] = useState("");
   const [schedule, setSchedule] = useState([]);
+
+  // =========================================================
+  // 🪪 MODULE QUÉT CCCD TIẾP DÂN, BÁO ZALO THƯ KÝ & XUẤT EXCEL
+  // =========================================================
+  const [qrRawInput, setQrRawInput] = useState("");
+  const [scannedCitizen, setScannedCitizen] = useState(null);
+  const [matchedCitizenCases, setMatchedCitizenCases] = useState([]);
+  const [visitPurpose, setVisitPurpose] = useState("Gặp Thẩm phán / Thư ký giải quyết án");
+  const [visitJudge, setVisitJudge] = useState("");
+  const [visitNote, setVisitNote] = useState("");
+  const [todayReceptions, setTodayReceptions] = useState([]);
+  const cccdInputRef = useRef(null);
+
+  const [selectedClerk, setSelectedClerk] = useState("");
+  const [clerkZaloMap, setClerkZaloMap] = useState({});
+  const [isSendingZalo, setIsSendingZalo] = useState(false);
+  const [showClerkZaloModal, setShowClerkZaloModal] = useState(false);
+  const [oaFollowers, setOaFollowers] = useState([]);
+  const [isLoadingFollowers, setIsLoadingFollowers] = useState(false);
+  const [newClerkNameInput, setNewClerkNameInput] = useState("");
+  const [newClerkZaloIdInput, setNewClerkZaloIdInput] = useState("");
+
+  // Chuẩn hóa tên tiếng Việt để đối chiếu đương sự & Thư ký
+  const normalizePersonName = (str) =>
+    String(str || "")
+      .normalize("NFC")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+
+  // Định dạng DDMMYYYY trên CCCD thành DD/MM/YYYY
+  const formatCccdDate = (rawDate) => {
+    const clean = String(rawDate || "").replace(/\D/g, "");
+    if (clean.length !== 8) return rawDate || "---";
+    return `${clean.slice(0, 2)}/${clean.slice(2, 4)}/${clean.slice(4, 8)}`;
+  };
+
+  // Lắng nghe nhật ký tiếp công dân Realtime từ Firestore
+  useEffect(() => {
+    const q = query(collection(db, "citizen_receptions"), orderBy("createdAt", "desc"));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      setTodayReceptions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Lắng nghe danh bạ Zalo Thư ký từ Firestore
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, "clerk_zalo_contacts"), (snap) => {
+      const map = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        if (data.clerkName) {
+          map[data.clerkName.trim()] = { id: d.id, ...data };
+        }
+      });
+      setClerkZaloMap(map);
+    });
+    return () => unsub();
+  }, []);
+
+  // Tổng hợp danh sách toàn bộ Thư ký
+  const allClerksList = useMemo(() => {
+    const setNames = new Set(Object.keys(clerkZaloMap));
+    (Array.isArray(schedule) ? schedule : []).forEach((item) => {
+      if (item.clerk && String(item.clerk).trim()) {
+        setNames.add(String(item.clerk).trim());
+      }
+    });
+    return Array.from(setNames).sort((a, b) => a.localeCompare(b, "vi"));
+  }, [clerkZaloMap, schedule]);
+
+  // Kiểm tra Thư ký đang chọn đã gắn Zalo User ID chưa
+  const selectedClerkZaloInfo = useMemo(() => {
+    if (!selectedClerk) return null;
+    if (clerkZaloMap[selectedClerk]) return clerkZaloMap[selectedClerk];
+    const target = normalizePersonName(selectedClerk);
+    const foundKey = Object.keys(clerkZaloMap).find(
+      (k) => normalizePersonName(k) === target
+    );
+    return foundKey ? clerkZaloMap[foundKey] : null;
+  }, [selectedClerk, clerkZaloMap]);
+
+  // Bóc tách chuỗi QR CCCD & tự động dò Thẩm phán + Thư ký
+  const handleScanCccd = (rawText) => {
+    const raw = String(rawText || "").trim();
+    if (!raw) return;
+
+    const parts = raw.split("|");
+    if (parts.length < 6) {
+      showToast("Mã QR chưa đúng định dạng CCCD (tắt bộ gõ tiếng Việt Unikey sang E)!", "error");
+      return;
+    }
+
+    const citizen = {
+      cccd: (parts[0] || "").trim(),
+      oldCmnd: (parts[1] || "").trim() || "Không có",
+      fullName: (parts[2] || "").trim().toUpperCase(),
+      dob: formatCccdDate(parts[3]),
+      gender: (parts[4] || "").trim() || "---",
+      address: (parts[5] || "").trim() || "---",
+      issueDate: formatCccdDate(parts[6]),
+    };
+
+    setScannedCitizen(citizen);
+    setQrRawInput("");
+
+    const targetName = normalizePersonName(citizen.fullName);
+    const matches = (Array.isArray(schedule) ? schedule : [])
+      .filter((item) => {
+        const pName = normalizePersonName(item.plaintiff);
+        const dName = normalizePersonName(item.defendant);
+        return (
+          (targetName && pName.includes(targetName)) ||
+          (targetName && dName.includes(targetName))
+        );
+      })
+      .map((item) => {
+        const isPlaintiff = normalizePersonName(item.plaintiff).includes(targetName);
+        return {
+          ...item,
+          roleLabel: isPlaintiff ? "Nguyên đơn / Bị hại / Người ĐN" : "Bị đơn / Bị cáo / Người bị ĐN",
+        };
+      });
+
+    setMatchedCitizenCases(matches);
+
+    if (matches.length > 0) {
+      const judges = [...new Set(matches.map((m) => m.judge).filter(Boolean))];
+      const clerks = [...new Set(matches.map((m) => m.clerk).filter(Boolean))];
+      setVisitJudge(judges.join(", "));
+      setSelectedClerk(clerks[0] || "");
+      setVisitPurpose("Gặp Thẩm phán / Thư ký giải quyết án");
+      showToast(`Đã nhận diện: ${citizen.fullName} — Khớp ${matches.length} vụ án!`, "success");
+    } else {
+      setVisitJudge("");
+      setSelectedClerk("");
+      setVisitPurpose("Nộp đơn khởi kiện / Yêu cầu giải quyết");
+      showToast(`Đã quét CCCD: ${citizen.fullName} (Chưa có án đang thụ lý trên lịch)`, "success");
+    }
+  };
+
+  // Gửi tin nhắn Zalo OA tới đúng Thư ký đã chọn
+  const sendZaloAlertToClerk = async (clerkName, citizenObj, casesList) => {
+    if (!clerkName) return { ok: false, reason: "Chưa chọn Thư ký" };
+
+    const targetNorm = normalizePersonName(clerkName);
+    const matchedKey = Object.keys(clerkZaloMap).find(
+      (k) => normalizePersonName(k) === targetNorm
+    );
+    const zaloUserId = matchedKey ? clerkZaloMap[matchedKey]?.zaloUserId : "";
+
+    if (!zaloUserId) {
+      return {
+        ok: false,
+        reason: `Thư ký "${clerkName}" chưa được cài đặt Zalo User ID`,
+      };
+    }
+
+    setIsSendingZalo(true);
+    try {
+      const res = await fetch("/api/zalo-notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zaloUserId,
+          clerkName,
+          citizen: citizenObj,
+          purpose: visitPurpose,
+          caseInfo: casesList?.[0] || null,
+          note: visitNote.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        return { ok: false, reason: data?.error || "Gửi Zalo thất bại" };
+      }
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    } finally {
+      setIsSendingZalo(false);
+    }
+  };
+
+  // Lưu lượt tiếp công dân lên Firestore + tự bắn Zalo cho Thư ký
+  const handleSaveReception = async () => {
+    if (!scannedCitizen) return;
+    try {
+      const zaloResult = selectedClerk
+        ? await sendZaloAlertToClerk(selectedClerk, scannedCitizen, matchedCitizenCases)
+        : { ok: false, reason: "Chưa chọn Thư ký" };
+
+      await addDoc(collection(db, "citizen_receptions"), {
+        ...scannedCitizen,
+        purpose: visitPurpose,
+        targetJudge: visitJudge || "Bộ phận Hành chính - Tư pháp",
+        targetClerk: selectedClerk || "",
+        zaloSent: zaloResult.ok,
+        note: visitNote.trim(),
+        matchedCount: matchedCitizenCases.length,
+        matchedCasesSummary: matchedCitizenCases.map((m) => ({
+          caseName: m.caseName || "---",
+          caseNumber: m.caseNumber || m.soThuLy || "---",
+          judge: m.judge || "---",
+          clerk: m.clerk || "---",
+          datetime: m.datetime || "",
+          room: m.room || "---",
+        })),
+        status: "waiting",
+        createdAt: new Date().toISOString(),
+        createdBy: user?.email || "tiepdan",
+      });
+
+      if (zaloResult.ok) {
+        showToast(`✅ Đã lưu & gửi tin nhắn Zalo báo Thư ký ${selectedClerk}!`, "success");
+      } else if (selectedClerk) {
+        showToast(`Đã lưu lên hệ thống (Lưu ý Zalo: ${zaloResult.reason})`, "error");
+      } else {
+        showToast("Đã ghi nhận công dân lên hệ thống làm việc!", "success");
+      }
+
+      setVisitNote("");
+      if (cccdInputRef.current) cccdInputRef.current.focus();
+    } catch (err) {
+      console.error("Lỗi lưu tiếp dân:", err);
+      showToast("Lỗi khi lưu thông tin tiếp công dân!", "error");
+    }
+  };
+
+  // Copy nhanh nội dung báo Zalo (dự phòng khi Thư ký chưa gắn Zalo ID)
+  const handleCopyZaloNotify = (citizen, cases) => {
+    const firstCase = cases?.[0];
+    const msg = firstCase
+      ? `📢 BÁO TIẾP ĐƯƠNG SỰ:\n- Công dân: ${citizen.fullName} (CCCD: ${citizen.cccd})\n- Địa chỉ: ${citizen.address}\n- Vụ án: ${firstCase.caseName || "---"}\n- Thẩm phán: ${firstCase.judge || "---"} | Thư ký: ${selectedClerk || firstCase.clerk || "---"}\n- Hiện đang có mặt tại Bộ phận Tiếp công dân.`
+      : `📢 BÁO TIẾP CÔNG DÂN:\n- Họ tên: ${citizen.fullName} (CCCD: ${citizen.cccd})\n- Địa chỉ: ${citizen.address}\n- Nội dung: ${visitPurpose}${visitNote ? ` (${visitNote})` : ""}`;
+
+    navigator.clipboard.writeText(msg);
+    showToast("Đã chép nội dung báo tin — Dán gửi Zalo ngay!", "success");
+  };
+
+  // Lưu/cập nhật Zalo User ID cho Thư ký
+  const handleSaveClerkZaloContact = async (clerkName, zaloUserId) => {
+    const cleanName = String(clerkName || "").trim();
+    const cleanId = String(zaloUserId || "").trim();
+    if (!cleanName || !cleanId) {
+      showToast("Vui lòng nhập đủ Họ tên Thư ký và Zalo User ID!", "error");
+      return;
+    }
+    const docId = cleanName
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9]/g, "_")
+      .toLowerCase();
+
+    await setDoc(doc(db, "clerk_zalo_contacts", docId), {
+      clerkName: cleanName,
+      zaloUserId: cleanId,
+      updatedAt: new Date().toISOString(),
+    });
+    showToast(`Đã liên kết Zalo cho Thư ký ${cleanName}!`, "success");
+    setNewClerkNameInput("");
+    setNewClerkZaloIdInput("");
+  };
+
+  // Tải danh sách người theo dõi từ Zalo OA
+  const handleFetchOaFollowers = async () => {
+    setIsLoadingFollowers(true);
+    try {
+      const res = await fetch("/api/zalo-notify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "list_followers" }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data?.error || "Không tải được danh sách Zalo OA", "error");
+        return;
+      }
+      setOaFollowers(data.followers || []);
+      showToast(`Đã tải ${(data.followers || []).length} tài khoản Zalo OA!`, "success");
+    } catch (e) {
+      showToast("Lỗi kết nối Zalo OA!", "error");
+    } finally {
+      setIsLoadingFollowers(false);
+    }
+  };
+
+  // =========================================================
+  // 📊 LỌC LỊCH SỬ TIẾP DÂN & XUẤT EXCEL BÁO CÁO
+  // =========================================================
+  const [receptionFilterMode, setReceptionFilterMode] = useState("day"); // "day" | "month"
+  const [receptionFilterDate, setReceptionFilterDate] = useState(() => moment().format("YYYY-MM-DD"));
+  const [receptionFilterMonth, setReceptionFilterMonth] = useState(() => moment().format("YYYY-MM"));
+
+  const filteredReceptions = useMemo(() => {
+    return todayReceptions.filter((rec) => {
+      if (!rec.createdAt) return false;
+      if (receptionFilterMode === "month") {
+        return moment(rec.createdAt).format("YYYY-MM") === receptionFilterMonth;
+      }
+      return moment(rec.createdAt).format("YYYY-MM-DD") === receptionFilterDate;
+    });
+  }, [todayReceptions, receptionFilterMode, receptionFilterDate, receptionFilterMonth]);
+
+  const handleExportReceptionExcel = async () => {
+    if (filteredReceptions.length === 0) {
+      showToast("Không có dữ liệu công dân trong thời gian đã chọn để xuất Excel!", "error");
+      return;
+    }
+
+    try {
+      const XLSX = await import("xlsx");
+      const timeLabel =
+        receptionFilterMode === "month"
+          ? `Tháng ${moment(receptionFilterMonth, "YYYY-MM").format("MM/YYYY")}`
+          : `Ngày ${moment(receptionFilterDate, "YYYY-MM-DD").format("DD/MM/YYYY")}`;
+
+      const headerRows = [
+        ["TÒA ÁN NHÂN DÂN KHU VỰC 9 - CẦN THƠ"],
+        ["BỘ PHẬN TIẾP CÔNG DÂN - HÀNH CHÍNH TƯ PHÁP"],
+        [],
+        ["BÁO CÁO TỔNG HỢP CÔNG DÂN ĐẾN LIÊN HỆ LÀM VIỆC"],
+        [`Thời gian thống kê: ${timeLabel} (Tổng số: ${filteredReceptions.length} lượt)`],
+        [],
+        [
+          "STT",
+          "Ngày đến",
+          "Giờ đến",
+          "Họ và tên công dân",
+          "Số CCCD",
+          "Ngày sinh",
+          "Giới tính",
+          "Địa chỉ thường trú",
+          "Nội dung / Mục đích liên hệ",
+          "Hồ sơ vụ án liên quan",
+          "Thẩm phán / Bộ phận tiếp nhận",
+          "Thư ký phụ trách",
+          "Trạng thái xử lý",
+          "Ghi chú",
+        ],
+      ];
+
+      const sortedList = [...filteredReceptions].sort(
+        (a, b) => new Date(a.createdAt) - new Date(b.createdAt)
+      );
+
+      const dataRows = sortedList.map((rec, idx) => {
+        const statusText =
+          rec.status === "done"
+            ? "Đã tiếp xong"
+            : rec.status === "acknowledged"
+            ? `${rec.acknowledgedBy || "TP/TK"} đã nhận tin`
+            : "Đang chờ tiếp";
+
+        const casesText =
+          rec.matchedCasesSummary && rec.matchedCasesSummary.length > 0
+            ? rec.matchedCasesSummary
+                .map((c) => `${c.caseName}${c.caseNumber && c.caseNumber !== "---" ? ` (Số TL: ${c.caseNumber})` : ""}`)
+                .join("; ")
+            : "Chưa có án trên lịch";
+
+        return [
+          idx + 1,
+          moment(rec.createdAt).format("DD/MM/YYYY"),
+          moment(rec.createdAt).format("HH:mm"),
+          rec.fullName || "---",
+          rec.cccd || "---",
+          rec.dob || "---",
+          rec.gender || "---",
+          rec.address || "---",
+          rec.purpose || "---",
+          casesText,
+          rec.targetJudge || "---",
+          rec.targetClerk || "---",
+          statusText,
+          rec.note || "",
+        ];
+      });
+
+      const ws = XLSX.utils.aoa_to_sheet([...headerRows, ...dataRows]);
+      ws["!cols"] = [
+        { wch: 6 },
+        { wch: 13 },
+        { wch: 10 },
+        { wch: 24 },
+        { wch: 16 },
+        { wch: 13 },
+        { wch: 10 },
+        { wch: 36 },
+        { wch: 30 },
+        { wch: 34 },
+        { wch: 24 },
+        { wch: 22 },
+        { wch: 20 },
+        { wch: 24 },
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "TiepCongDan");
+
+      const fileDateSuffix =
+        receptionFilterMode === "month"
+          ? `Thang_${moment(receptionFilterMonth, "YYYY-MM").format("MM-YYYY")}`
+          : moment(receptionFilterDate, "YYYY-MM-DD").format("DD-MM-YYYY");
+
+      XLSX.writeFile(wb, `Bao_cao_Tiep_cong_dan_${fileDateSuffix}.xlsx`);
+      showToast(`Đã xuất file Excel (${filteredReceptions.length} lượt công dân)!`, "success");
+    } catch (err) {
+      console.error("Lỗi xuất Excel tiếp công dân:", err);
+      showToast("Không thể xuất file Excel: " + err.message, "error");
+    }
+  };
   const [searchQuery, setSearchQuery] = useState("");
   const [searchChonNhanh, setSearchChonNhanh] = useState("");
   const [searchAssigned, setSearchAssigned] = useState(""); // Đem lên đây!
@@ -810,6 +1349,7 @@ const getLabelBenKien = (loaiAn) => {
     const trialSource = Array.isArray(schedule) ? schedule : [];
 
     const validMonthTrials = trialSource.filter(item => {
+      if ((item.approvalStatus || "approved") !== "approved") return false;
       if (!item.datetime || !moment(item.datetime).isValid()) return false;
       if (moment(item.datetime).format("YYYY-MM") !== htndMonth) return false;
       // Bỏ qua các vụ đã hoãn / đình chỉ nếu Ní không muốn tính vào lịch HTND
@@ -1762,6 +2302,18 @@ const handleSendMessage = async () => {
 
   const handleSubmit = async () => {
     if (!canEditSchedule) return showToast("Không có quyền!", "error");
+    // Chặn đăng ký mới nếu Admin đã khóa sổ
+    if (!editingId && isTrialRegLocked && !isAdmin) {
+      return showToast("🔒 Admin đã KHÓA SỔ đăng ký lịch xét xử! Liên hệ Admin nếu cần bổ sung gấp.", "error");
+    }
+
+    // Chặn sửa nếu vụ án đã được Admin duyệt & khóa cứng
+    if (editingId && !isAdmin) {
+      const targetCase = schedule.find((i) => i.id === editingId);
+      if (targetCase?.isLocked) {
+        return showToast("🔒 Lịch xét xử này đã được Admin duyệt và khóa cứng, không thể tự ý chỉnh sửa!", "error");
+      }
+    }
     if (!form.datetime || !moment(form.datetime, "YYYY-MM-DDTHH:mm", true).isValid()) {
   return showToast("❌ Vui lòng chọn đầy đủ Ngày và Giờ xét xử hợp lệ!", "error");
 }
@@ -1795,7 +2347,14 @@ const handleSendMessage = async () => {
       const oldItem = schedule.find(item => item.id === editingId);
       
       // Nếu hồ sơ cũ đã có ngày, form nhập cũng có ngày, và 2 ngày này khác nhau
-      if (oldItem && oldItem.datetime && form.datetime && oldItem.datetime !== form.datetime) {
+      // Nếu hồ sơ cũ đã có ngày, không phải đang sửa lại đơn bị Admin trả về, và 2 ngày khác nhau
+      if (
+        oldItem &&
+        oldItem.approvalStatus !== "rejected" &&
+        oldItem.datetime &&
+        form.datetime &&
+        oldItem.datetime !== form.datetime
+      ) {
         
         // Kiểm tra xem tên vụ án hoặc Lần xử có dấu vết của việc dùng nút [🔄 Hoãn] hợp lệ không
         const laDungQuyTrinhHoan = form.caseName.includes("Hoãn từ ngày") || form.trialCount !== oldItem.trialCount;
@@ -1935,6 +2494,9 @@ const handleSendMessage = async () => {
 
     const logData = { 
       ...form, 
+      approvalStatus: isAdmin ? "approved" : "pending",
+      isLocked: isAdmin ? true : false,
+      rejectReason: "",
       updatedAt: moment().toISOString(), 
       updatedBy: user.email 
     };
@@ -2275,11 +2837,15 @@ const handleSendMessage = async () => {
   };
   
   const handleDelete = async (id, caseName) => {
-    if(confirm("Xóa hồ sơ này?")) {
-      await deleteDoc(doc(db,"schedule", id));
-      ghiNhatKy("Xóa lịch (Cảnh báo)", `Đã xóa vụ án: ${caseName}`); 
-    }
-  };
+  const target = schedule.find((i) => i.id === id);
+  if (target?.isLocked && !isAdmin) {
+    return showToast("🔒 Lịch đã được Admin duyệt và khóa cứng, không thể xóa!", "error");
+  }
+  if (confirm("Xóa hồ sơ này?")) {
+    await deleteDoc(doc(db, "schedule", id));
+    ghiNhatKy("Xóa lịch (Cảnh báo)", `Đã xóa vụ án: ${caseName}`);
+  }
+};
  const handleDeleteIns = async (id) => {
     if (window.confirm("Bạn có chắc muốn xóa lịch thẩm định này không?")) {
       try {
@@ -2296,6 +2862,10 @@ const handleSendMessage = async () => {
 
   const onEventDrop = async ({ event, start, end }) => {
     if (!canEditSchedule) return showToast("Không có quyền dời lịch!", "error");
+    if (event.isLocked && !isAdmin) {
+      return showToast("🔒 Lịch đã được Admin duyệt và khóa cứng, không thể kéo thả dời giờ!", "error");
+    }
+
     const newDatetime = moment(start).format('YYYY-MM-DDTHH:mm');
     const isConflict = await isConflictServerSide(newDatetime, event.room, event.id, event.duration || 60);
     if (isConflict) return showToast(`⚠️ Trùng lịch phòng ${event.room}!`, "error");
@@ -2304,6 +2874,7 @@ const handleSendMessage = async () => {
       await updateDoc(doc(db, "schedule", event.id), { 
         datetime: newDatetime, 
         daXuatExcel: false,
+        approvalStatus: isAdmin ? "approved" : "pending",
         updatedAt: moment().toISOString(), 
         updatedBy: user.email 
       });
@@ -2319,7 +2890,10 @@ const handleSendMessage = async () => {
     const id = e.dataTransfer.getData("cardId");
     const caseName = e.dataTransfer.getData("caseName");
     if(id) {
-      const currentItem = schedule.find(i => i.id === id);
+      const currentItem = schedule.find((i) => i.id === id);
+if (currentItem?.isLocked && !isAdmin) {
+  return showToast("🔒 Lịch đã được Admin duyệt và khóa cứng, không thể kéo thả đổi trạng thái!", "error");
+}
       if (currentItem && currentItem.status !== newStatus) {
          if (newStatus === 'pending' && currentItem.status === 'suspended') {
             handleReschedule(currentItem);
@@ -2331,6 +2905,10 @@ const handleSendMessage = async () => {
   };
 
   const handleReschedule = (item) => {
+    if (item.isLocked && !isAdmin) {
+      return showToast("🔒 Lịch đã được Admin duyệt và khóa cứng! Vui lòng báo Admin mở khóa trước khi hoãn/dời lịch.", "error");
+    }
+
     const nextTrialCount = item.trialCount === "Lần 1" ? "Lần 2" : "Mở lại";
 
     // Chỉ ghi chú ngày cũ khi ngày đó thực sự hợp lệ
@@ -2350,6 +2928,8 @@ const handleSendMessage = async () => {
       datetime: "",
       trialCount: nextTrialCount,
       status: "pending",
+      approvalStatus: isAdmin ? "approved" : "pending",
+      isLocked: false,
       daXuatExcel: false,
       caseName: newCaseName
     });
@@ -2364,6 +2944,10 @@ const handleSendMessage = async () => {
 
   // HÀM MỚI: XỬ LÝ HOÃN ÁN NHƯNG CHƯA CÓ NGÀY XỬ LẠI
   const handleHoanChuaCoLich = async (item) => {
+    if (item.isLocked && !isAdmin) {
+      return showToast("🔒 Lịch đã được Admin duyệt và khóa cứng! Vui lòng báo Admin mở khóa trước khi hoãn.", "error");
+    }
+
     let nextTrialCount = item.trialCount === "Lần 1" ? "Lần 2" : "Mở lại";
     const oldDate = item.datetime ? moment(item.datetime).format("DD/MM/YYYY") : "Chưa có";
     const oldNote = `(Hoãn từ ngày ${oldDate})`;
@@ -2372,11 +2956,12 @@ const handleSendMessage = async () => {
     if (!window.confirm(`⚠️ Bạn có chắc muốn HOÃN vụ án này?\n\nHồ sơ sẽ được cất vào danh sách "Chờ xếp lịch" cho đến khi có ngày xử cụ thể.`)) return;
 
     try {
-      // Đẩy thẳng lên Firebase: Xóa ngày, đổi trạng thái
-      const { doc, updateDoc } = await import('firebase/firestore');
+      // Đẩy thẳng lên Firebase: Xóa ngày, đổi trạng thái và đặt lại chờ duyệt
       await updateDoc(doc(db, "schedule", item.id), {
         datetime: "", // Xóa ngày giờ cũ
         status: "cho_len_lich", // Đẩy về trạng thái chờ
+        approvalStatus: "pending",
+        isLocked: false,
         trialCount: nextTrialCount,
         caseName: newCaseName,
         daXuatExcel: false, // Tẩy não cờ Excel
@@ -2421,6 +3006,15 @@ const handleSendMessage = async () => {
       const matchJudge = judgeFilter === 'all' ? true : (item.judge === judgeFilter);
       const matchClerk = clerkFilter === 'all' ? true : (item.clerk === clerkFilter);
       const matchUrgent = showOnlyUrgent ? isUrgent(item.datetime) : true;
+
+      // Lọc trạng thái kiểm duyệt của Admin (án cũ chưa có field mặc định tính là đã duyệt)
+      const itemApproval = item.approvalStatus || "approved";
+      const matchApproval =
+        viewMode === "portal" || !user
+          ? itemApproval === "approved"
+          : trialApprovalFilter === "all"
+          ? true
+          : itemApproval === trialApprovalFilter;
       
       let matchDate = true;
       if (startDate || endDate) {
@@ -2449,7 +3043,7 @@ const handleSendMessage = async () => {
       const hasValidJudge = isDone ? true : Boolean(item.judge && item.judge !== "---");
 
       // Gộp tất cả các điều kiện lại
-      return matchSearch && matchStatus && matchDate && matchCreator && matchJudge && matchClerk && matchUrgent && hasDateTime && hasValidJudge;
+      return matchSearch && matchStatus && matchDate && matchCreator && matchJudge && matchClerk && matchUrgent && hasDateTime && hasValidJudge && matchApproval;
       
     }).sort((a, b) => {
           // 1. CHẤM ĐIỂM ƯU TIÊN HIỂN THỊ TRÊN BẢNG
@@ -2480,7 +3074,7 @@ const handleSendMessage = async () => {
           const dateB = b.datetime ? new Date(b.datetime).getTime() : Infinity;
           return dateA - dateB; 
         });
-  }, [schedule, debouncedSearchQuery, statusFilter, creatorFilter, judgeFilter, clerkFilter, showOnlyUrgent, startDate, endDate, dateFilterType]);
+  }, [schedule, debouncedSearchQuery, statusFilter, creatorFilter, judgeFilter, clerkFilter, showOnlyUrgent, startDate, endDate, dateFilterType, trialApprovalFilter, viewMode]);
   
   // THUẬT TOÁN ĐÁNH GIÁ CHẤT LƯỢNG XÉT XỬ (ĐÃ NÂNG CẤP LỌC THEO THÁNG)
   const chatLuongXetXu = useMemo(() => {
@@ -2749,7 +3343,9 @@ const handleSendMessage = async () => {
   };
 
   const executeExport = async () => {
-    let dataToExport = [...schedule]; 
+    let dataToExport = schedule.filter(
+  (i) => (i.approvalStatus || "approved") === "approved"
+);
     
     if (exportStart || exportEnd) {
       dataToExport = dataToExport.filter(i => {
@@ -3056,10 +3652,13 @@ const handleSendMessage = async () => {
   };
   
   const calendarEvents = useMemo(() => {
-    return schedule.filter(i => i.datetime && i.status !== 'suspended').map(i => ({ 
-      ...i, title: `${i.status === 'completed' ? '✅ ' : ''}[${i.room}] ${i.caseName || 'Chưa có tên'}`, start: new Date(i.datetime), end: new Date(new Date(i.datetime).getTime() + (i.duration || 60) * 60000) 
-    }));
-  }, [schedule]);
+  return schedule.filter(i => i.datetime && i.status !== 'suspended').map(i => ({ 
+    ...i,
+    title: `${i.approvalStatus === 'pending' ? '⏳ ' : i.status === 'completed' ? '✅ ' : ''}[${i.room}] ${i.caseName || 'Chưa có tên'}`,
+    start: new Date(i.datetime),
+    end: new Date(new Date(i.datetime).getTime() + (i.duration || 60) * 60000)
+  }));
+}, [schedule]);
  const CourtPortal = () => {
   // =========================================================
   // 1. PHẦN MẶT TIỀN: CHUYÊN TRANG LỊCH XÉT XỬ TRỰC TUYẾN
@@ -3102,10 +3701,12 @@ const handleSendMessage = async () => {
             onKeyDown={(e) => {
               if (e.key === 'Enter' && tuKhoa.trim().length > 2) {
                 const res = schedule.filter(i => 
-                  (i.plaintiff && i.plaintiff.toLowerCase().includes(tuKhoa.toLowerCase())) ||
-                  (i.defendant && i.defendant.toLowerCase().includes(tuKhoa.toLowerCase())) ||
-                  (i.caseName && i.caseName.toLowerCase().includes(tuKhoa.toLowerCase()))
-                );
+  (i.approvalStatus || "approved") === "approved" && (
+    (i.plaintiff && i.plaintiff.toLowerCase().includes(tuKhoa.toLowerCase())) ||
+    (i.defendant && i.defendant.toLowerCase().includes(tuKhoa.toLowerCase())) ||
+    (i.caseName && i.caseName.toLowerCase().includes(tuKhoa.toLowerCase()))
+  )
+);
                 setKetQuaTraCuu(res);
               }
             }}
@@ -3114,10 +3715,12 @@ const handleSendMessage = async () => {
             onClick={() => {
                if(tuKhoa.trim().length < 2) return showToast("Vui lòng nhập ít nhất 2 ký tự!", "error");
                const res = schedule.filter(i => 
-                  (i.plaintiff && i.plaintiff.toLowerCase().includes(tuKhoa.toLowerCase())) ||
-                  (i.defendant && i.defendant.toLowerCase().includes(tuKhoa.toLowerCase())) ||
-                  (i.caseName && i.caseName.toLowerCase().includes(tuKhoa.toLowerCase()))
-                );
+  (i.approvalStatus || "approved") === "approved" && (
+    (i.plaintiff && i.plaintiff.toLowerCase().includes(tuKhoa.toLowerCase())) ||
+    (i.defendant && i.defendant.toLowerCase().includes(tuKhoa.toLowerCase())) ||
+    (i.caseName && i.caseName.toLowerCase().includes(tuKhoa.toLowerCase()))
+  )
+);
                 setKetQuaTraCuu(res);
             }}
             className="bg-blue-600 hover:bg-blue-700 text-white px-8 md:px-16 py-3.5 font-black text-sm uppercase tracking-wider transition-colors whitespace-nowrap"
@@ -3469,7 +4072,6 @@ const handleSendMessage = async () => {
   // 🛡️ MA TRẬN PHÂN QUYỀN (ROLE-BASED ACCESS CONTROL)
   // =========================================================
   const isChanHan = userRoles.includes("chanhan");
-  const isAdmin = userRoles.includes("admin");
   const isThamPhan = userRoles.includes("tham_phan");
   const isThuKy = userRoles.includes("thu_ky");
 
@@ -3736,6 +4338,17 @@ const canApproveWork =
                 >
                   <span className="text-[17px]">📋</span>
                   {!isCollapsed && <span className="ml-3 text-[13.5px]">Quản lý công việc</span>}
+                </div>
+                
+              )}
+              {(!isPublicView || userRole === 'thuky' || userRole === 'admin' || userRole === 'chanhan') && (
+                <div
+                  onClick={() => { setActiveTab("tiepdan"); setViewMode("app"); }}
+                  title="Quét CCCD tiếp dân"
+                  className={`flex items-center px-3 py-2.5 rounded-lg cursor-pointer transition-colors ${viewMode === 'app' && activeTab === 'tiepdan' ? 'bg-blue-50 text-blue-800 font-extrabold border-l-4 border-blue-600' : 'text-slate-700 hover:bg-slate-50 hover:text-slate-950 font-semibold'}`}
+                >
+                  <span className="text-[17px]">🪪</span>
+                  {!isCollapsed && <span className="ml-3 text-[13.5px]">Quét CCCD tiếp dân</span>}
                 </div>
               )}
             </div>
@@ -4094,6 +4707,11 @@ const canApproveWork =
                ĐĂNG KÝ LỊCH XÉT XỬ
             </h2>
           </div>
+          {isTrialRegLocked && !isAdmin && (
+            <div className="mb-6 bg-red-50 border-2 border-red-300 text-red-800 px-4 py-3 rounded-xl text-xs font-black text-center uppercase tracking-wide">
+              🔒 Hệ thống đang KHÓA SỔ đăng ký lịch xét xử theo thông báo của Quản trị viên. Vui lòng liên hệ Admin nếu cần bổ sung gấp!
+            </div>
+          )}
               <div className="max-w-5xl mx-auto space-y-8">
               {/* THÀNH PHẦN CHỌN NHANH VỤ ÁN ĐÃ PHÂN CÔNG */}
 {/* THÀNH PHẦN CHỌN NHANH VỤ ÁN ĐÃ PHÂN CÔNG (CÓ TÌM KIẾM) */}
@@ -4468,7 +5086,90 @@ const canApproveWork =
                      <button onClick={() => setDisplayMode('kanban')} className={`px-4 py-2 text-xs font-black uppercase rounded-md transition-all ${viewMode === 'kanban' ? 'bg-white text-blue-700 shadow-md' : 'text-gray-500 hover:text-gray-800'}`}>Bảng Kéo Thả</button>
                    </div>
                 </div>
-                
+                {/* THANH KIỂM DUYỆT & KHÓA SỔ LỊCH XÉT XỬ */}
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setTrialApprovalFilter("all")}
+                      className={`px-3 py-1.5 rounded-lg font-black transition-all ${
+                        trialApprovalFilter === "all"
+                          ? "bg-blue-950 text-white shadow-xs"
+                          : "bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
+                      }`}
+                    >
+                      Tất cả ({schedule.filter((s) => s.datetime).length})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setTrialApprovalFilter("pending")}
+                      className={`px-3 py-1.5 rounded-lg font-black transition-all ${
+                        trialApprovalFilter === "pending"
+                          ? "bg-amber-600 text-white shadow-xs"
+                          : "bg-amber-50 border border-amber-300 text-amber-900 hover:bg-amber-100"
+                      }`}
+                    >
+                      ⏳ Chờ duyệt ({schedule.filter((s) => s.datetime && s.approvalStatus === "pending").length})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setTrialApprovalFilter("approved")}
+                      className={`px-3 py-1.5 rounded-lg font-black transition-all ${
+                        trialApprovalFilter === "approved"
+                          ? "bg-emerald-700 text-white shadow-xs"
+                          : "bg-emerald-50 border border-emerald-300 text-emerald-900 hover:bg-emerald-100"
+                      }`}
+                    >
+                      🔒 Đã duyệt & Khóa ({schedule.filter((s) => s.datetime && (s.approvalStatus || "approved") === "approved").length})
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setTrialApprovalFilter("rejected")}
+                      className={`px-3 py-1.5 rounded-lg font-black transition-all ${
+                        trialApprovalFilter === "rejected"
+                          ? "bg-red-700 text-white shadow-xs"
+                          : "bg-red-50 border border-red-300 text-red-900 hover:bg-red-100"
+                      }`}
+                    >
+                      ❌ Trả lại sửa ({schedule.filter((s) => s.approvalStatus === "rejected").length})
+                    </button>
+                  </div>
+
+                  {/* Cụm điều khiển chỉ hiển thị cho Admin */}
+                  {isAdmin && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {schedule.filter((s) => s.datetime && s.approvalStatus === "pending").length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleApproveAllPendingTrials(
+                              schedule.filter((s) => s.datetime && s.approvalStatus === "pending")
+                            )
+                          }
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded-lg text-xs font-black uppercase shadow-xs"
+                        >
+                          ✓ Duyệt tất cả chờ duyệt
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleToggleTrialRegLock}
+                        className={`px-3.5 py-1.5 rounded-lg text-xs font-black uppercase shadow-xs transition-all ${
+                          isTrialRegLocked
+                            ? "bg-red-700 hover:bg-red-800 text-white animate-pulse"
+                            : "bg-slate-800 hover:bg-black text-white"
+                        }`}
+                      >
+                        {isTrialRegLocked ? "🔒 Đang KHÓA sổ (Bấm mở)" : "🔓 Khóa sổ đăng ký"}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex flex-col xl:flex-row flex-wrap gap-4 w-full items-center">
                   <div className="flex items-center gap-2 border border-gray-300 rounded-md px-3 py-2 bg-white w-full md:w-auto shadow-sm">
            {/* MENU CHỌN KIỂU LỌC */}
@@ -4588,7 +5289,55 @@ const canApproveWork =
                 <div className="font-bold uppercase text-blue-900 text-[12px] mb-1.5 leading-tight line-clamp-2 break-words">
                   {item.caseName || "Vụ án chưa có tên"}
                 </div>
-                
+                {/* NHÃN TRẠNG THÁI KIỂM DUYỆT & NÚT DUYỆT CỦA ADMIN */}
+                <div className="flex flex-wrap items-center gap-1.5 mb-2">
+                  {item.approvalStatus === "pending" ? (
+                    <span className="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded text-[9px] font-black uppercase">
+                      ⏳ Chờ Admin duyệt
+                    </span>
+                  ) : item.approvalStatus === "rejected" ? (
+                    <span className="bg-red-100 text-red-800 border border-red-300 px-2 py-0.5 rounded text-[9px] font-black">
+                      ❌ Trả lại: {item.rejectReason || "Cần chỉnh sửa"}
+                    </span>
+                  ) : (
+                    <span className="bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded text-[9px] font-black uppercase">
+                      🔒 Đã duyệt & Khóa
+                    </span>
+                  )}
+
+                  {isAdmin && (
+                    <>
+                      {(item.approvalStatus === "pending" || item.approvalStatus === "rejected") && (
+                        <button
+                          type="button"
+                          onClick={() => handleApproveTrial(item)}
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-0.5 rounded text-[9px] font-black uppercase shadow-xs"
+                        >
+                          ✓ Duyệt & Khóa
+                        </button>
+                      )}
+                      {item.approvalStatus !== "rejected" && (
+                        <button
+                          type="button"
+                          onClick={() => handleRejectTrial(item)}
+                          className="bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded text-[9px] font-black uppercase shadow-xs"
+                        >
+                          ✕ Trả lại
+                        </button>
+                      )}
+                      {item.isLocked && (
+                        <button
+                          type="button"
+                          onClick={() => handleUnlockTrial(item)}
+                          className="bg-slate-200 hover:bg-slate-300 text-slate-800 px-2 py-0.5 rounded text-[9px] font-bold"
+                        >
+                          🔓 Mở khóa
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+
                 <div className="flex flex-wrap gap-1 mb-2">
                   {isForgotten && (
                     <span className="bg-orange-600 text-white text-[9px] px-2 py-1 rounded font-black uppercase animate-pulse shadow-sm">
@@ -4777,9 +5526,11 @@ const canApproveWork =
         {/* 5. NHÓM NÚT SỬA / LOG / XÓA */}
         {canEdit && (
           <>
-            <button onClick={() => {setForm({ ...initialForm, ...item }); setEditingId(item.id); document.getElementById('khu-vuc-len-lich')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}} className="w-full text-left px-2 py-1.5 bg-white hover:bg-blue-50 text-blue-600 font-bold uppercase text-[9px] rounded border border-gray-100 shadow-sm transition-all flex items-center gap-1.5">✏️ Sửa hồ sơ</button>
+            {(!item.isLocked || isAdmin) && (
+              <button onClick={() => {setForm({ ...initialForm, ...item }); setEditingId(item.id); document.getElementById('khu-vuc-len-lich')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}} className="w-full text-left px-2 py-1.5 bg-white hover:bg-blue-50 text-blue-600 font-bold uppercase text-[9px] rounded border border-gray-100 shadow-sm transition-all flex items-center gap-1.5">✏️ Sửa hồ sơ</button>
+            )}
             <button onClick={() => setSelectedEvent(item)} className="w-full text-left px-2 py-1.5 bg-white hover:bg-gray-100 text-gray-600 font-bold uppercase text-[9px] rounded border border-gray-100 shadow-sm transition-all flex items-center gap-1.5">🕒 Xem Log</button>
-            {canManagePortal && <button onClick={() => handleDelete(item.id, item.caseName)} className="w-full text-left px-2 py-1.5 bg-white hover:bg-red-100 text-red-600 font-bold uppercase text-[9px] rounded border border-red-100 shadow-sm transition-all flex items-center gap-1.5">🗑️ Xóa hồ sơ</button>}
+            {canManagePortal && (!item.isLocked || isAdmin) && <button onClick={() => handleDelete(item.id, item.caseName)} className="w-full text-left px-2 py-1.5 bg-white hover:bg-red-100 text-red-600 font-bold uppercase text-[9px] rounded border border-red-100 shadow-sm transition-all flex items-center gap-1.5">🗑️ Xóa hồ sơ</button>}
           </>
         )}
       </div>
@@ -4970,6 +5721,411 @@ const canApproveWork =
       </div>
       
     )}
+
+{activeTab === "tiepdan" && (
+  <div className="max-w-6xl mx-auto p-4 md:p-6 space-y-6 animate-fadeIn">
+    {/* 1. KHUNG QUÉT MÃ QR CCCD */}
+    <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-5 md:p-6">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4 pb-3 border-b">
+        <div>
+          <h2 className="text-lg md:text-xl font-black text-blue-950 uppercase flex items-center gap-2">
+            🪪 Quét CCCD Tiếp Công Dân & Báo Zalo Thư Ký
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Đưa mã QR góc trên bên phải thẻ CCCD vào đầu đọc — Hệ thống tự dò Thẩm phán, Thư ký và gửi thông báo qua Zalo
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => cccdInputRef.current?.focus()}
+            className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-3 py-1.5 rounded-lg text-xs font-bold"
+          >
+            🎯 Sẵn sàng quét
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowClerkZaloModal(true)}
+            className="bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 px-3 py-1.5 rounded-lg text-xs font-bold"
+          >
+            ⚙️ Danh bạ Zalo Thư ký ({Object.keys(clerkZaloMap).length})
+          </button>
+        </div>
+      </div>
+
+      {/* Ô nhận dữ liệu từ máy quét QR */}
+      <div className="flex gap-2">
+        <input
+          ref={cccdInputRef}
+          type="text"
+          autoFocus
+          value={qrRawInput}
+          onChange={(e) => setQrRawInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              handleScanCccd(qrRawInput);
+            }
+          }}
+          placeholder="Đặt con trỏ tại đây và quét mã QR trên CCCD (hoặc dán chuỗi QR rồi bấm Enter)..."
+          className="flex-1 border-2 border-blue-400 focus:border-blue-600 focus:ring-4 focus:ring-blue-100 rounded-xl px-4 py-3 text-sm font-bold text-slate-800 outline-none bg-blue-50/30"
+        />
+        <button
+          type="button"
+          onClick={() => handleScanCccd(qrRawInput)}
+          className="bg-blue-700 hover:bg-blue-800 text-white px-6 py-3 rounded-xl font-black text-xs uppercase tracking-wider shadow-md"
+        >
+          Tra cứu
+        </button>
+      </div>
+
+      {/* KẾT QUẢ SAU KHI QUÉT CCCD */}
+      {scannedCitizen && (
+        <div className="mt-6 grid grid-cols-1 lg:grid-cols-12 gap-5 pt-5 border-t border-dashed border-slate-200">
+          {/* Cột trái (5 phần): Thông tin công dân & Chọn Thư ký gửi Zalo */}
+          <div className="lg:col-span-5 bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between border-b pb-2">
+              <span className="text-[11px] font-black uppercase text-blue-800 tracking-wider">
+                Thông tin định danh CCCD
+              </span>
+              <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-2 py-0.5 rounded-full">
+                ✓ Hợp lệ
+              </span>
+            </div>
+
+            <div>
+              <span className="text-[10px] uppercase font-bold text-slate-400 block">Họ và tên công dân</span>
+              <span className="text-base font-black text-slate-900">{scannedCitizen.fullName}</span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Số CCCD</span>
+                <span className="font-black text-blue-700">{scannedCitizen.cccd}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Số CMND cũ</span>
+                <span className="font-semibold text-slate-700">{scannedCitizen.oldCmnd}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Ngày sinh</span>
+                <span className="font-bold text-slate-800">{scannedCitizen.dob}</span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold text-slate-400 block">Giới tính / Ngày cấp</span>
+                <span className="font-bold text-slate-800">{scannedCitizen.gender} • {scannedCitizen.issueDate}</span>
+              </div>
+            </div>
+
+            <div className="text-xs">
+              <span className="text-[10px] uppercase font-bold text-slate-400 block">Nơi thường trú</span>
+              <span className="font-semibold text-slate-700">{scannedCitizen.address}</span>
+            </div>
+
+            {/* Form ghi nhận mục đích & Chọn Thư ký báo Zalo */}
+            <div className="pt-3 border-t border-slate-200 space-y-2.5">
+              <div>
+                <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
+                  Mục đích đến làm việc
+                </label>
+                <select
+                  value={visitPurpose}
+                  onChange={(e) => setVisitPurpose(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 bg-white"
+                >
+                  <option>Gặp Thẩm phán / Thư ký giải quyết án</option>
+                  <option>Tham gia phiên tòa / Phiên hòa giải</option>
+                  <option>Nộp đơn khởi kiện / Yêu cầu giải quyết</option>
+                  <option>Nộp tài liệu, chứng cứ bổ sung</option>
+                  <option>Nhận văn bản tố tụng / Sao lục bản án</option>
+                  <option>Liên hệ công tác khác</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[10px] font-black uppercase text-slate-500 block mb-1">
+                  Thẩm phán / Bộ phận tiếp nhận
+                </label>
+                <input
+                  type="text"
+                  list="judges-list"
+                  value={visitJudge}
+                  onChange={(e) => setVisitJudge(e.target.value)}
+                  placeholder="Tự động điền nếu khớp án hoặc chọn Thẩm phán..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-red-700 bg-white"
+                />
+              </div>
+
+              {/* CHỌN THƯ KÝ CẦN GẶP -> GỬI THÔNG BÁO ZALO */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-black uppercase text-slate-500">
+                    Chọn Thư ký cần gặp (Báo qua Zalo)
+                  </label>
+                  {selectedClerk && (
+                    selectedClerkZaloInfo ? (
+                      <span className="text-[10px] font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        🟢 Đã gắn Zalo
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNewClerkNameInput(selectedClerk);
+                          setShowClerkZaloModal(true);
+                        }}
+                        className="text-[10px] font-black text-amber-800 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 rounded-full"
+                      >
+                        ⚠️ Chưa gắn Zalo (Bấm cài)
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <div className="flex gap-1.5">
+                  <select
+                    value={selectedClerk}
+                    onChange={(e) => setSelectedClerk(e.target.value)}
+                    className="flex-1 border-2 border-blue-300 focus:border-blue-600 rounded-lg px-3 py-2 text-xs font-black text-blue-950 bg-white outline-none"
+                  >
+                    <option value="">-- Chọn Thư ký cần gặp --</option>
+                    {allClerksList.map((ck) => (
+                      <option key={ck} value={ck}>
+                        {ck} {clerkZaloMap[ck] ? "✓ (Có Zalo)" : ""}
+                      </option>
+                    ))}
+                  </select>
+
+                  {selectedClerk && (
+                    <button
+                      type="button"
+                      disabled={isSendingZalo}
+                      onClick={async () => {
+                        const res = await sendZaloAlertToClerk(selectedClerk, scannedCitizen, matchedCitizenCases);
+                        if (res.ok) {
+                          showToast(`✅ Đã bắn tin Zalo cho Thư ký ${selectedClerk}!`, "success");
+                        } else {
+                          showToast(res.reason, "error");
+                        }
+                      }}
+                      className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-black text-[11px] px-3 py-2 rounded-lg shadow whitespace-nowrap"
+                    >
+                      {isSendingZalo ? "Đang gửi..." : "📨 Gửi Zalo"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <input
+                  type="text"
+                  value={visitNote}
+                  onChange={(e) => setVisitNote(e.target.value)}
+                  placeholder="Ghi chú thêm (nếu có)..."
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-700 bg-white"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleSaveReception}
+                  className="flex-1 bg-red-700 hover:bg-red-800 text-white font-black text-xs uppercase py-2.5 rounded-lg shadow"
+                >
+                  💾 Lưu & Gửi Zalo báo Thư ký
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCopyZaloNotify(scannedCitizen, matchedCitizenCases)}
+                  className="bg-slate-700 hover:bg-slate-800 text-white font-black text-xs px-3 py-2.5 rounded-lg shadow"
+                  title="Chép nội dung gửi Zalo thủ công"
+                >
+                  📋 Copy
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Cột phải (7 phần): Kết quả đối chiếu Thẩm phán & Vụ án */}
+          <div className="lg:col-span-7 space-y-3">
+            <h3 className="text-xs font-black uppercase text-slate-700 tracking-wider">
+              ⚖️ Kết quả đối chiếu hồ sơ án ({matchedCitizenCases.length} vụ khớp tên)
+            </h3>
+
+            {matchedCitizenCases.length === 0 ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-5 text-center space-y-1">
+                <p className="text-sm font-black text-amber-900">
+                  Chưa tìm thấy vụ án nào mang tên "{scannedCitizen.fullName}" trên lịch
+                </p>
+                <p className="text-xs text-amber-700">
+                  Có thể công dân đến nộp đơn khởi kiện mới, nhận trích lục hoặc án chưa nhập lên hệ thống.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1 custom-scrollbar">
+                {matchedCitizenCases.map((c, idx) => (
+                  <div
+                    key={c.id || idx}
+                    className="bg-blue-50/70 border-2 border-blue-200 rounded-xl p-4 shadow-sm space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="bg-red-700 text-white text-[11px] font-black px-2.5 py-1 rounded-md uppercase">
+                        👨‍⚖️ Thẩm phán: {c.judge || "Chưa phân công"}
+                      </span>
+                      <span className="bg-white border border-blue-200 text-blue-900 text-[11px] font-bold px-2.5 py-1 rounded-md">
+                        📝 Thư ký: {c.clerk || "---"}
+                      </span>
+                    </div>
+
+                    <div className="text-sm font-black text-blue-950 uppercase leading-snug">
+                      {c.caseName || "Vụ án chưa cập nhật tên"}
+                    </div>
+
+                    <div className="grid grid-cols-2 md:grid-cols-3 gap-2 text-xs bg-white p-2.5 rounded-lg border border-blue-100">
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Tư cách tố tụng</span>
+                        <span className="font-bold text-emerald-700">{c.roleLabel}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Thời gian lịch</span>
+                        <span className="font-black text-slate-800">
+                          {c.datetime && moment(c.datetime).isValid()
+                            ? moment(c.datetime).format("HH:mm - DD/MM/YYYY")
+                            : "Chưa xếp lịch xử"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-slate-400 font-bold uppercase block">Phòng / Địa điểm</span>
+                        <span className="font-black text-blue-800">{c.room || "---"}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+
+    {/* 2. NHẬT KÝ CÔNG DÂN ĐẾN LÀM VIỆC & XUẤT BÁO CÁO EXCEL */}
+    <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-5 space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+        <div>
+          <h3 className="text-sm md:text-base font-black text-blue-950 uppercase flex items-center gap-2">
+            📋 Nhật ký Công dân đến liên hệ làm việc ({filteredReceptions.length} lượt)
+          </h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Dữ liệu tự động lưu trữ theo từng ngày — Chọn ngày hoặc tháng bên cạnh để tra cứu và xuất file báo cáo
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={receptionFilterMode}
+            onChange={(e) => setReceptionFilterMode(e.target.value)}
+            className="border border-slate-300 rounded-lg px-2.5 py-2 text-xs font-bold text-slate-700 bg-slate-50 outline-none focus:border-blue-500"
+          >
+            <option value="day">Xem theo ngày</option>
+            <option value="month">Tổng hợp tháng</option>
+          </select>
+
+          {receptionFilterMode === "day" ? (
+            <input
+              type="date"
+              value={receptionFilterDate}
+              onChange={(e) => setReceptionFilterDate(e.target.value)}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-800 bg-white outline-none focus:border-blue-500"
+            />
+          ) : (
+            <input
+              type="month"
+              value={receptionFilterMonth}
+              onChange={(e) => setReceptionFilterMonth(e.target.value)}
+              className="border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-bold text-slate-800 bg-white outline-none focus:border-blue-500"
+            />
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportReceptionExcel}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-black text-xs uppercase tracking-wider shadow-sm flex items-center gap-1.5 transition-colors"
+          >
+            <span>📊</span> Xuất Excel báo cáo
+          </button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse border border-slate-200 text-xs">
+          <thead className="bg-slate-100 text-[11px] font-black uppercase text-slate-600">
+            <tr>
+              <th className="p-2 border border-slate-200 w-[6%]">STT</th>
+              <th className="p-2 border border-slate-200 w-[12%]">Thời gian</th>
+              <th className="p-2 border border-slate-200 w-[23%] text-left">Công dân / CCCD</th>
+              <th className="p-2 border border-slate-200 w-[25%] text-left">Nội dung liên hệ</th>
+              <th className="p-2 border border-slate-200 w-[18%] text-left">Thẩm phán / Thư ký</th>
+              <th className="p-2 border border-slate-200 w-[16%]">Trạng thái</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filteredReceptions.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="p-6 text-center text-slate-400 font-bold italic">
+                  Không có lượt công dân nào được ghi nhận trong khoảng thời gian này
+                </td>
+              </tr>
+            ) : (
+              filteredReceptions.map((rec, index) => (
+                <tr key={rec.id} className="hover:bg-blue-50/40">
+                  <td className="p-2 border border-slate-200 text-center font-bold text-slate-500">
+                    {index + 1}
+                  </td>
+                  <td className="p-2 border border-slate-200 text-center">
+                    <div className="font-black text-slate-800">{moment(rec.createdAt).format("HH:mm")}</div>
+                    <div className="text-[10px] text-slate-500">{moment(rec.createdAt).format("DD/MM/YYYY")}</div>
+                  </td>
+                  <td className="p-2 border border-slate-200">
+                    <div className="font-black text-slate-900">{rec.fullName}</div>
+                    <div className="text-[11px] text-blue-700 font-semibold">CCCD: {rec.cccd}</div>
+                  </td>
+                  <td className="p-2 border border-slate-200">
+                    <div className="font-bold text-slate-800">{rec.purpose}</div>
+                    {rec.note && <div className="text-[11px] text-slate-500 italic">{rec.note}</div>}
+                  </td>
+                  <td className="p-2 border border-slate-200">
+                    <div className="font-black text-red-700">{rec.targetJudge || "---"}</div>
+                    {rec.targetClerk && (
+                      <div className="text-[11px] text-slate-600 font-semibold">
+                        TK: {rec.targetClerk} {rec.zaloSent ? "✅" : ""}
+                      </div>
+                    )}
+                  </td>
+                  <td className="p-2 border border-slate-200 text-center">
+                    {rec.status === "done" ? (
+                      <span className="bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded-full font-black text-[10px] uppercase">
+                        ✓ Đã tiếp xong
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => updateDoc(doc(db, "citizen_receptions", rec.id), { status: "done" })}
+                        className="bg-amber-100 hover:bg-emerald-600 hover:text-white text-amber-900 px-2.5 py-1 rounded-full font-black text-[10px] uppercase transition-colors"
+                      >
+                        ⏳ Đang chờ (Bấm xong)
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+)}
+
     {activeTab === "config_judges" && (
   <QuanLyThamPhan db={db} showToast={showToast} />
 )}
@@ -7270,9 +8426,14 @@ const canApproveWork =
 
     <div ref={tvScrollRef} className="flex-1 overflow-y-auto p-4 md:p-10 space-y-4 custom-scrollbar">
       {schedule
-        .filter(i => i.datetime && moment(i.datetime).isSame(moment(), 'day'))
-        .sort((a,b) => moment(a.datetime).diff(moment(b.datetime)))
-        .map(item => (
+        .filter(
+          (i) =>
+            (i.approvalStatus || "approved") === "approved" &&
+            i.datetime &&
+            moment(i.datetime).isSame(moment(), "day")
+        )
+        .sort((a, b) => moment(a.datetime).diff(moment(b.datetime)))
+        .map((item) => (
           <div key={item.id} className="bg-white/5 border border-white/10 rounded-2xl p-5 md:p-8 space-y-3 md:grid md:grid-cols-4 md:gap-6 md:items-center">
            <div className="flex justify-between items-center md:block md:text-center">
   <span className="text-2xl md:text-5xl font-bold text-blue-500">{moment(item.datetime).format("HH:mm")}</span>
@@ -7496,6 +8657,146 @@ const canApproveWork =
     </div>
   );
 })()}
+{/* ========================================================= */}
+      {/* ⚙️ MODAL GẮN ZALO USER ID CHO TỪNG THƯ KÝ */}
+      {/* ========================================================= */}
+      {showClerkZaloModal && (
+        <div className="fixed inset-0 z-[460] bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden">
+            <div className="bg-blue-950 text-white px-5 py-3.5 flex items-center justify-between">
+              <div>
+                <h3 className="font-black text-xs md:text-sm uppercase">
+                  ⚙️ Liên kết Tài khoản Zalo Thư ký (Qua Zalo OA)
+                </h3>
+                <p className="text-[11px] text-blue-200">
+                  Mỗi Thư ký chỉ cần nhắn 1 tin bất kỳ vào Zalo OA của Tòa án để lấy mã User ID gắn 1 lần duy nhất
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClerkZaloModal(false)}
+                className="text-slate-300 hover:text-white font-black text-lg px-2"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs max-h-[80vh] overflow-y-auto">
+              <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 flex flex-col md:flex-row md:items-center justify-between gap-2">
+                <span className="text-blue-900 font-semibold">
+                  Bấm nút bên cạnh để lấy danh sách User ID những người đã quan tâm Zalo OA:
+                </span>
+                <button
+                  type="button"
+                  onClick={handleFetchOaFollowers}
+                  disabled={isLoadingFollowers}
+                  className="bg-blue-700 hover:bg-blue-800 text-white font-black text-[11px] px-3.5 py-2 rounded-lg whitespace-nowrap"
+                >
+                  {isLoadingFollowers ? "Đang tải..." : "🔄 Lấy danh sách từ Zalo OA"}
+                </button>
+              </div>
+
+              {oaFollowers.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 max-h-40 overflow-y-auto">
+                  <div className="text-[10px] font-black uppercase text-slate-500">
+                    Bấm vào tên bên dưới để điền nhanh mã Zalo ID:
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {oaFollowers.map((f) => (
+                      <button
+                        key={f.user_id}
+                        type="button"
+                        onClick={() => setNewClerkZaloIdInput(f.user_id)}
+                        className="bg-white hover:bg-blue-100 border border-slate-300 rounded-lg px-2.5 py-1 text-[11px] font-bold text-slate-800"
+                      >
+                        {f.display_name} ({f.user_id.slice(0, 8)}...)
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-2 pt-1">
+                <div className="md:col-span-5">
+                  <input
+                    type="text"
+                    list="all-clerks-datalist"
+                    value={newClerkNameInput}
+                    onChange={(e) => setNewClerkNameInput(e.target.value)}
+                    placeholder="Họ tên Thư ký (VD: Lê Thị Nghị)"
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 font-bold"
+                  />
+                  <datalist id="all-clerks-datalist">
+                    {allClerksList.map((ck) => (
+                      <option key={ck} value={ck} />
+                    ))}
+                  </datalist>
+                </div>
+                <div className="md:col-span-5">
+                  <input
+                    type="text"
+                    value={newClerkZaloIdInput}
+                    onChange={(e) => setNewClerkZaloIdInput(e.target.value)}
+                    placeholder="Dán Zalo User ID vào đây..."
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono text-[11px]"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveClerkZaloContact(newClerkNameInput, newClerkZaloIdInput)}
+                    className="w-full h-full bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-lg py-2"
+                  >
+                    Lưu
+                  </button>
+                </div>
+              </div>
+
+              <table className="w-full border-collapse border border-slate-200 text-xs">
+                <thead className="bg-slate-100 font-black uppercase text-[10px] text-slate-600">
+                  <tr>
+                    <th className="p-2 border border-slate-200 text-left">Họ tên Thư ký</th>
+                    <th className="p-2 border border-slate-200 text-left">Zalo User ID</th>
+                    <th className="p-2 border border-slate-200 w-20">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.values(clerkZaloMap).length === 0 ? (
+                    <tr>
+                      <td colSpan={3} className="p-4 text-center text-slate-400 italic">
+                        Chưa có Thư ký nào được liên kết Zalo ID
+                      </td>
+                    </tr>
+                  ) : (
+                    Object.values(clerkZaloMap).map((item) => (
+                      <tr key={item.id}>
+                        <td className="p-2 border border-slate-200 font-bold text-slate-900">
+                          {item.clerkName}
+                        </td>
+                        <td className="p-2 border border-slate-200 font-mono text-[11px] text-blue-700">
+                          {item.zaloUserId}
+                        </td>
+                        <td className="p-2 border border-slate-200 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNewClerkNameInput(item.clerkName);
+                              setNewClerkZaloIdInput(item.zaloUserId);
+                            }}
+                            className="text-blue-600 hover:underline font-bold"
+                          >
+                            Sửa
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
       {toast.show && (
         <div className={`fixed bottom-6 right-6 z-[200] px-8 py-4 shadow-2xl font-black text-white rounded-xl ${toast.type === 'error' ? 'bg-red-600' : 'bg-blue-950'}`}>
           {toast.message}
