@@ -116,7 +116,7 @@ export async function POST(req) {
       lines.push(`📝 Ghi chú: ${note}`);
     }
     lines.push(
-      `👉 Đương sự hiện đang chờ tại Bộ phận Tiếp công dân. Kính báo Thư ký ${clerkName || ""} ra tiếp nhận.`
+      `👉 Đương sự hiện đang chờ tại Bộ phận Hướng dẫn. Thông báo Thư ký ${clerkName || ""} tiếp nhận.`
     );
 
     const zaloRes = await fetch("https://openapi.zalo.me/v2.0/oa/message", {

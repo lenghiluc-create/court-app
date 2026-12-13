@@ -352,27 +352,49 @@ export default function PremiumCourtApp() {
 
   // Lắng nghe nhật ký tiếp công dân Realtime từ Firestore
   useEffect(() => {
+    if (!user) {
+      setTodayReceptions([]);
+      return;
+    }
     const q = query(collection(db, "citizen_receptions"), orderBy("createdAt", "desc"));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      setTodayReceptions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        setTodayReceptions(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.error("Lỗi tải nhật ký tiếp công dân:", err);
+        showToast("Không tải được nhật ký tiếp công dân: " + err.code, "error");
+      }
+    );
     return () => unsubscribe();
-  }, []);
+  }, [user]);
 
   // Lắng nghe danh bạ Zalo Thư ký từ Firestore
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, "clerk_zalo_contacts"), (snap) => {
-      const map = {};
-      snap.docs.forEach((d) => {
-        const data = d.data();
-        if (data.clerkName) {
-          map[data.clerkName.trim()] = { id: d.id, ...data };
-        }
-      });
-      setClerkZaloMap(map);
-    });
+   useEffect(() => {
+    if (!user) {
+      setClerkZaloMap({});
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, "clerk_zalo_contacts"),
+      (snap) => {
+        const map = {};
+        snap.docs.forEach((d) => {
+          const data = d.data();
+          if (data.clerkName) {
+            map[data.clerkName.trim()] = { id: d.id, ...data };
+          }
+        });
+        setClerkZaloMap(map);
+      },
+      (err) => {
+        console.error("Lỗi tải danh bạ Zalo:", err);
+        showToast("Không tải được danh bạ Zalo: " + err.code, "error");
+      }
+    );
     return () => unsub();
-  }, []);
+  }, [user]);
 
   // Tổng hợp danh sách toàn bộ Thư ký
   const allClerksList = useMemo(() => {
@@ -476,7 +498,10 @@ export default function PremiumCourtApp() {
     try {
       const res = await fetch("/api/zalo-notify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+  "Content-Type": "application/json",
+  Authorization: "Bearer " + (await auth.currentUser.getIdToken()),
+},
         body: JSON.stringify({
           zaloUserId,
           clerkName,
@@ -584,7 +609,10 @@ export default function PremiumCourtApp() {
     try {
       const res = await fetch("/api/zalo-notify", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+  "Content-Type": "application/json",
+  Authorization: "Bearer " + (await auth.currentUser.getIdToken()),
+},
         body: JSON.stringify({ action: "list_followers" }),
       });
       const data = await res.json();
