@@ -478,7 +478,13 @@ export default function PremiumCourtApp() {
   };
 
   // Gửi tin nhắn Zalo OA tới đúng Thư ký đã chọn
-  const sendZaloAlertToClerk = async (clerkName, citizenObj, casesList) => {
+  const sendZaloAlertToClerk = async (
+    clerkName,
+    citizenObj,
+    casesList,
+    purposeText = visitPurpose,
+    noteText = visitNote.trim()
+  ) => {
     if (!clerkName) return { ok: false, reason: "Chưa chọn Thư ký" };
 
     const targetNorm = normalizePersonName(clerkName);
@@ -498,17 +504,14 @@ export default function PremiumCourtApp() {
     try {
       const res = await fetch("/api/zalo-notify", {
         method: "POST",
-        headers: {
-  "Content-Type": "application/json",
-  Authorization: "Bearer " + (await auth.currentUser.getIdToken()),
-},
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           zaloUserId,
           clerkName,
           citizen: citizenObj,
-          purpose: visitPurpose,
+          purpose: purposeText,
           caseInfo: casesList?.[0] || null,
-          note: visitNote.trim(),
+          note: noteText,
         }),
       });
       const data = await res.json();
@@ -523,23 +526,32 @@ export default function PremiumCourtApp() {
     }
   };
 
-  // Lưu lượt tiếp công dân lên Firestore + tự bắn Zalo cho Thư ký
+  // Lưu lượt tiếp công dân ngay lập tức + tự động gửi Zalo chạy ngầm
   const handleSaveReception = async () => {
     if (!scannedCitizen) return;
-    try {
-      const zaloResult = selectedClerk
-        ? await sendZaloAlertToClerk(selectedClerk, scannedCitizen, matchedCitizenCases)
-        : { ok: false, reason: "Chưa chọn Thư ký" };
 
-      await addDoc(collection(db, "citizen_receptions"), {
-        ...scannedCitizen,
-        purpose: visitPurpose,
-        targetJudge: visitJudge || "Bộ phận Hành chính - Tư pháp",
-        targetClerk: selectedClerk || "",
-        zaloSent: zaloResult.ok,
-        note: visitNote.trim(),
-        matchedCount: matchedCitizenCases.length,
-        matchedCasesSummary: matchedCitizenCases.map((m) => ({
+    const citizenSnap = scannedCitizen;
+    const clerkSnap = selectedClerk;
+    const casesSnap = matchedCitizenCases;
+    const purposeSnap = visitPurpose;
+    const noteSnap = visitNote.trim();
+    const judgeSnap =
+      visitJudge ||
+      (purposeSnap.includes("Trung tâm hòa giải")
+        ? "Trung tâm hòa giải, đối thoại"
+        : "Bộ phận Hành chính - Tư pháp");
+
+    try {
+      // 1. Lưu lên Firestore trước để bảng nhật ký hiện ngay lập tức
+      const docRef = await addDoc(collection(db, "citizen_receptions"), {
+        ...citizenSnap,
+        purpose: purposeSnap,
+        targetJudge: judgeSnap,
+        targetClerk: clerkSnap || "",
+        zaloSent: false,
+        note: noteSnap,
+        matchedCount: casesSnap.length,
+        matchedCasesSummary: casesSnap.map((m) => ({
           caseName: m.caseName || "---",
           caseNumber: m.caseNumber || m.soThuLy || "---",
           judge: m.judge || "---",
@@ -552,22 +564,34 @@ export default function PremiumCourtApp() {
         createdBy: user?.email || "tiepdan",
       });
 
-      if (zaloResult.ok) {
-        showToast(`✅ Đã lưu & gửi tin nhắn Zalo báo Thư ký ${selectedClerk}!`, "success");
-      } else if (selectedClerk) {
-        showToast(`Đã lưu lên hệ thống (Lưu ý Zalo: ${zaloResult.reason})`, "error");
-      } else {
-        showToast("Đã ghi nhận công dân lên hệ thống làm việc!", "success");
-      }
-
       setVisitNote("");
       if (cccdInputRef.current) cccdInputRef.current.focus();
+
+      if (!clerkSnap) {
+        showToast("Đã ghi nhận công dân lên hệ thống làm việc!", "success");
+        return;
+      }
+
+      showToast(`Đã lưu! Đang gửi Zalo báo Thư ký ${clerkSnap}...`, "success");
+
+      // 2. Bắn Zalo chạy ngầm, gửi thành công thì tự cập nhật tick xanh lên Firestore
+      sendZaloAlertToClerk(clerkSnap, citizenSnap, casesSnap, purposeSnap, noteSnap)
+        .then(async (zaloResult) => {
+          if (zaloResult.ok) {
+            await updateDoc(doc(db, "citizen_receptions", docRef.id), { zaloSent: true });
+            showToast(`✅ Đã gửi tin nhắn Zalo báo Thư ký ${clerkSnap}!`, "success");
+          } else {
+            showToast(`Đã lưu (Lưu ý Zalo: ${zaloResult.reason})`, "error");
+          }
+        })
+        .catch((err) => {
+          showToast(`Đã lưu (Lỗi gửi Zalo: ${err.message})`, "error");
+        });
     } catch (err) {
       console.error("Lỗi lưu tiếp dân:", err);
       showToast("Lỗi khi lưu thông tin tiếp công dân!", "error");
     }
   };
-
   // Copy nhanh nội dung báo Zalo (dự phòng khi Thư ký chưa gắn Zalo ID)
   const handleCopyZaloNotify = (citizen, cases) => {
     const firstCase = cases?.[0];
