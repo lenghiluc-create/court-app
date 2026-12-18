@@ -325,6 +325,11 @@ export default function PremiumCourtApp() {
   const [visitNote, setVisitNote] = useState("");
   const [todayReceptions, setTodayReceptions] = useState([]);
   const cccdInputRef = useRef(null);
+  const clerkSelectRef = useRef(null);
+  const [clerkError, setClerkError] = useState(false);
+  const isMediationCenter =
+    String(visitJudge || "").normalize("NFC").toLowerCase().includes("trung tâm hòa giải") ||
+    String(visitPurpose || "").normalize("NFC").toLowerCase().includes("trung tâm hòa giải");
 
   const [selectedClerk, setSelectedClerk] = useState("");
   const [clerkZaloMap, setClerkZaloMap] = useState({});
@@ -530,6 +535,19 @@ export default function PremiumCourtApp() {
   const handleSaveReception = async () => {
     if (!scannedCitizen) return;
 
+    // Chỉ bắt buộc chọn Thư ký khi KHÔNG phải Trung tâm hòa giải, đối thoại
+    if (!isMediationCenter && (!selectedClerk || !selectedClerk.trim())) {
+      setClerkError(true);
+      showToast("⚠️ Vui lòng chọn Thư ký cần gặp để gửi thông báo Zalo!", "error");
+      if (clerkSelectRef.current) {
+        clerkSelectRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+        clerkSelectRef.current.focus();
+      }
+      return;
+    }
+
+    setClerkError(false);
+
     const citizenSnap = scannedCitizen;
     const clerkSnap = selectedClerk;
     const casesSnap = matchedCitizenCases;
@@ -537,12 +555,11 @@ export default function PremiumCourtApp() {
     const noteSnap = visitNote.trim();
     const judgeSnap =
       visitJudge ||
-      (purposeSnap.includes("Trung tâm hòa giải")
+      (isMediationCenter
         ? "Trung tâm hòa giải, đối thoại"
         : "Bộ phận Hành chính - Tư pháp");
 
     try {
-      // 1. Lưu lên Firestore trước để bảng nhật ký hiện ngay lập tức
       const docRef = await addDoc(collection(db, "citizen_receptions"), {
         ...citizenSnap,
         purpose: purposeSnap,
@@ -568,13 +585,17 @@ export default function PremiumCourtApp() {
       if (cccdInputRef.current) cccdInputRef.current.focus();
 
       if (!clerkSnap) {
-        showToast("Đã ghi nhận công dân lên hệ thống làm việc!", "success");
+        showToast(
+          isMediationCenter
+            ? "Đã ghi nhận công dân đến Trung tâm hòa giải, đối thoại!"
+            : "Đã ghi nhận công dân lên hệ thống làm việc!",
+          "success"
+        );
         return;
       }
 
       showToast(`Đã lưu! Đang gửi Zalo báo Thư ký ${clerkSnap}...`, "success");
 
-      // 2. Bắn Zalo chạy ngầm, gửi thành công thì tự cập nhật tick xanh lên Firestore
       sendZaloAlertToClerk(clerkSnap, citizenSnap, casesSnap, purposeSnap, noteSnap)
         .then(async (zaloResult) => {
           if (zaloResult.ok) {
@@ -5881,11 +5902,28 @@ const canApproveWork =
                 </label>
                 <select
                   value={visitPurpose}
-                  onChange={(e) => setVisitPurpose(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setVisitPurpose(val);
+                    if (val.includes("Trung tâm hòa giải")) {
+                      setVisitJudge("Trung tâm hòa giải, đối thoại");
+                      setSelectedClerk("");
+                      setClerkError(false);
+                    } else if (
+                      String(visitJudge || "").normalize("NFC").toLowerCase().includes("trung tâm hòa giải")
+                    ) {
+                      setVisitJudge(
+                        val.includes("Nộp đơn khởi kiện")
+                          ? "Bộ phận Hành chính - Tư pháp"
+                          : ""
+                      );
+                    }
+                  }}
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-slate-800 bg-white"
                 >
                   <option>Gặp Thẩm phán / Thư ký giải quyết án</option>
                   <option>Tham gia phiên tòa / Phiên hòa giải</option>
+                  <option>Trung tâm hòa giải, đối thoại tại Tòa án</option>
                   <option>Nộp đơn khởi kiện / Yêu cầu giải quyết</option>
                   <option>Nộp tài liệu, chứng cứ bổ sung</option>
                   <option>Nhận văn bản tố tụng / Sao lục bản án</option>
@@ -5899,19 +5937,76 @@ const canApproveWork =
                 </label>
                 <input
                   type="text"
-                  list="judges-list"
+                  list="tiepdan-targets-list"
                   value={visitJudge}
-                  onChange={(e) => setVisitJudge(e.target.value)}
-                  placeholder="Tự động điền nếu khớp án hoặc chọn Thẩm phán..."
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setVisitJudge(val);
+                    if (String(val).normalize("NFC").toLowerCase().includes("trung tâm hòa giải")) {
+                      setClerkError(false);
+                    }
+                  }}
+                  placeholder="Tự động điền nếu khớp án hoặc chọn Thẩm phán / Bộ phận..."
                   className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs font-bold text-red-700 bg-white"
                 />
+                <datalist id="tiepdan-targets-list">
+                  <option value="Bộ phận Hành chính - Tư pháp" />
+                  <option value="Trung tâm hòa giải, đối thoại" />
+                  {(Array.isArray(judgesList) ? judgesList : []).map((name, i) => (
+                    <option key={i} value={name} />
+                  ))}
+                </datalist>
+
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisitJudge("Bộ phận Hành chính - Tư pháp");
+                      if (visitPurpose.includes("Trung tâm hòa giải")) {
+                        setVisitPurpose("Nộp đơn khởi kiện / Yêu cầu giải quyết");
+                      }
+                    }}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-colors ${
+                      visitJudge === "Bộ phận Hành chính - Tư pháp"
+                        ? "bg-red-700 text-white border-red-700"
+                        : "bg-white text-slate-600 border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    Hành chính - Tư pháp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setVisitJudge("Trung tâm hòa giải, đối thoại");
+                      setVisitPurpose("Trung tâm hòa giải, đối thoại tại Tòa án");
+                      setSelectedClerk("");
+                      setClerkError(false);
+                    }}
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded border transition-colors ${
+                      isMediationCenter
+                        ? "bg-red-700 text-white border-red-700"
+                        : "bg-white text-slate-600 border-slate-300 hover:bg-slate-100"
+                    }`}
+                  >
+                    Trung tâm hòa giải, đối thoại
+                  </button>
+                </div>
+
+                <p className="text-[10px] text-slate-500 mt-1 italic">
+                  * Mục này chỉ ghi nhận vào sổ — không gửi tin Zalo.
+                </p>
               </div>
 
-              {/* CHỌN THƯ KÝ CẦN GẶP -> GỬI THÔNG BÁO ZALO */}
+              {/* CHỌN THƯ KÝ CẦN GẶP -> BẮT BUỘC TRỪ TRUNG TÂM HÒA GIẢI, ĐỐI THOẠI */}
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-[10px] font-black uppercase text-slate-500">
-                    Chọn Thư ký cần gặp (Báo qua Zalo)
+                  <label className="text-[10px] font-black uppercase text-slate-600">
+                    Chọn Thư ký cần gặp{" "}
+                    {isMediationCenter ? (
+                      <span className="text-emerald-700">(Không bắt buộc)</span>
+                    ) : (
+                      <span className="text-red-600">(Bắt buộc *)</span>
+                    )}
                   </label>
                   {selectedClerk && (
                     selectedClerkZaloInfo ? (
@@ -5935,14 +6030,27 @@ const canApproveWork =
 
                 <div className="flex gap-1.5">
                   <select
+                    ref={clerkSelectRef}
                     value={selectedClerk}
-                    onChange={(e) => setSelectedClerk(e.target.value)}
-                    className="flex-1 border-2 border-blue-300 focus:border-blue-600 rounded-lg px-3 py-2 text-xs font-black text-blue-950 bg-white outline-none"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSelectedClerk(val);
+                      if (val) setClerkError(false);
+                    }}
+                    className={`flex-1 rounded-lg px-3 py-2 text-xs font-black text-blue-950 outline-none border-2 transition-colors ${
+                      clerkError && !selectedClerk && !isMediationCenter
+                        ? "border-red-500 bg-red-50 ring-2 ring-red-200"
+                        : "border-blue-300 focus:border-blue-600 bg-white"
+                    }`}
                   >
-                    <option value="">-- Chọn Thư ký cần gặp --</option>
+                    <option value="">
+                      {isMediationCenter
+                        ? "-- Không bắt buộc (bỏ trống nếu chỉ đến Trung tâm HG-ĐT) --"
+                        : "-- Bắt buộc chọn Thư ký nhận tin Zalo --"}
+                    </option>
                     {allClerksList.map((ck) => (
                       <option key={ck} value={ck}>
-                        {ck} {clerkZaloMap[ck] ? "✓ (Có Zalo)" : ""}
+                        {ck} {clerkZaloMap[ck] ? "✓ (Có Zalo)" : "(Chưa gắn Zalo)"}
                       </option>
                     ))}
                   </select>
@@ -5965,8 +6073,14 @@ const canApproveWork =
                     </button>
                   )}
                 </div>
-              </div>
 
+                {clerkError && !selectedClerk && !isMediationCenter && (
+                  <p className="text-[11px] font-bold text-red-600 mt-1">
+                    ⚠ Bạn chưa chọn Thư ký — hệ thống không gửi thông báo Zalo cho Thẩm phán.
+                  </p>
+                )}
+              </div>
+              
               <div>
                 <input
                   type="text"
@@ -5981,9 +6095,17 @@ const canApproveWork =
                 <button
                   type="button"
                   onClick={handleSaveReception}
-                  className="flex-1 bg-red-700 hover:bg-red-800 text-white font-black text-xs uppercase py-2.5 rounded-lg shadow"
+                  className={`flex-1 font-black text-xs uppercase py-2.5 rounded-lg shadow transition-colors ${
+                    selectedClerk || isMediationCenter
+                      ? "bg-red-700 hover:bg-red-800 text-white"
+                      : "bg-slate-400 hover:bg-red-600 text-white"
+                  }`}
                 >
-                  💾 Lưu & Gửi Zalo báo Thư ký
+                  {selectedClerk
+                    ? "💾 Lưu & Gửi Zalo báo Thư ký"
+                    : isMediationCenter
+                    ? "💾 Lưu lượt tiếp dân (Trung tâm HG-ĐT)"
+                    : "⚠ Chọn Thư ký để Lưu & Gửi Zalo"}
                 </button>
                 <button
                   type="button"
